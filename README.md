@@ -5,6 +5,11 @@ custom register bytecode, and emits a **self-contained Lua program containing a
 generated virtual machine** that executes that bytecode. No original source
 text, no identifier names and no readable constants survive in the output.
 
+It accepts **Lua 5.1 and Luau** source and decides which one it is looking at
+from the source text alone (never from the file extension). Lua takes the
+direct route; Luau is translated to equivalent Lua 5.1 first, so both end up in
+the same bytecode compiler and the same generated VM.
+
 This is a real compiler + VM, not a string wrapper:
 
 * the front end is a hand-written lexer and recursive-descent parser (never a
@@ -20,11 +25,15 @@ This is a real compiler + VM, not a string wrapper:
 
 * Node.js 16 or newer (build time only, no dependencies).
 * Lua **5.1** to run the protected output (tested with PUC-Rio Lua 5.1.5).
+* Source in **Lua 5.1** or **Luau**; a Luau program is translated to Lua 5.1,
+  so it runs on the same 5.1 interpreter as long as it does not need Luau-only
+  runtime APIs.
 
 ## Usage
 
 ```
-node studfuscator.js input.lua
+node studfuscator.js sample.lua
+node studfuscator.js sample.luau
 ```
 
 There is exactly one command. No flags, no config file, no prompts, no optional
@@ -47,6 +56,8 @@ and line break).
 
 
 [+] Reading input.lua
+[+] Detecting source language...
+[+] Detected: Lua 5.1
 [+] Parsing Lua source
 [+] Minifying source
 [+] Compiling custom bytecode
@@ -61,6 +72,36 @@ and line break).
 [SUCCESS] Output: /absolute/path/to/project/obfuscated.lua
 ```
 
+A Luau file logs the detection result and the translation steps, then
+continues with the same sequence:
+
+```
+[+] Reading input.luau
+[+] Detecting source language...
+[+] Detected: Luau
+[!] Runtime APIs referenced: game, Instance, task, workspace
+[+] Luau features: type-annotation x50, compound-assignment x45, if-expression x12, ...
+[+] Parsing Luau source
+[+] Transpiling Luau to Lua 5.1
+[+] Lowered constructs: compound assignment x45, if expression x13, string interpolation x11, ...
+[+] Minifying source
+[+] Compiling custom bytecode
+[+] Encrypting constants
+[+] Randomizing VM instructions
+[+] Sharding instructions
+[+] Flattening control flow
+[+] Generating protected VM
+[+] Applying integrity checks
+[+] Writing obfuscated.lua
+
+[SUCCESS] Output: /absolute/path/to/project/obfuscated.lua
+```
+
+The runtime-API line is a `[!]` note, not an error: it lists the globals the
+program reads without defining them, so a Luau or Roblox script announces that
+it still needs its runtime. See [Language detection and
+Luau](#language-detection-and-luau).
+
 The success line always shows the absolute path of the file that was written.
 Diagnostics go to the same stream and the exit code is `1`:
 
@@ -73,11 +114,63 @@ Diagnostics go to the same stream and the exit code is `1`:
 | Lua 5.2 syntax | `[!] input.lua:2: labels ('::') are Lua 5.2 syntax; the Studfuscator VM targets Lua 5.1` |
 | Lua 5.3 operator | `[!] input.lua:1: '//' (floor division) is Lua 5.3 syntax; the Studfuscator VM targets Lua 5.1` |
 | Lua 5.2/5.3 escape | `[!] input.lua:1: \z escapes require Lua 5.2; the Studfuscator VM targets Lua 5.1` |
+| unknown Luau attribute | `[!] input.luau:1: unknown attribute '@bogus'` |
+| malformed Luau type | `[!] input.luau:1: '}' expected near '='` |
+| `goto` in either dialect | `[!] input.luau:1: 'goto' is Lua 5.2 syntax; the Studfuscator VM targets Lua 5.1` |
 
 The build is deterministic only when a seed is passed through the API; the CLI
 derives a fresh seed from the clock, so **two runs of the same input produce
 different files** (different opcodes, slots, masks, shard keys, block order,
 constant layout, cipher stream and generated identifiers).
+
+## Language detection and Luau
+
+The dialect is decided by the **source text**, never by the file name: a
+`.luau` file that only uses plain Lua stays on the direct path, and a `.lua`
+file containing Luau syntax is still translated. `src/language-detector.js` runs
+three passes, cheapest first:
+
+1. a token scan for syntax that only exists in Luau (`::`, `->`, `?`, `@`,
+   `//`, `//=`, `+=`, `-=`, `*=`, `/=`, `%=`, `^=`, `..=`, string
+   interpolation),
+2. a strict Lua 5.1 parse; if it succeeds and no `for x in expr` form uses a
+   bare expression as its iterator (Luau's generalized iteration), the file is
+   Lua 5.1,
+3. otherwise a full Luau parse.
+
+When both parses fail, the message comes from the pass that got furthest, so a
+Lua file still reports the error a Lua programmer expects. For a Luau file the
+detector also collects the feature tags it saw, the runtime globals the program
+reads without binding them (`game`, `workspace`, `Instance`, `task`, `typeof`,
+...), and how much type syntax it dropped.
+
+Luau then goes through `src/luau-parser.js` → `src/luau-transpiler.js` →
+`src/lua51-generator.js` and rejoins the identical pipeline:
+
+| Luau construct | lowering to Lua 5.1 |
+| --- | --- |
+| type annotations, aliases, `export type`, generics, function/table/union/intersection/optional types | parsed and validated, then dropped — they never reach the output |
+| `x :: T` cast | the expression, unwrapped |
+| compound assignment (`+=`, `-=`, `*=`, `/=`, `//=`, `%=`, `^=`, `..=`) | a plain assignment; a call or index target is evaluated once into temporaries, so `t[f()] += 1` calls `f` once |
+| `//` floor division | `math.floor(a / b)` |
+| `continue` | a one-shot `repeat ... until true` wrapper with a flag, so `break` still leaves the loop |
+| string interpolation `` `x={x}` `` | a `..` chain over `tostring(...)` (not `string.format`, which cannot format `nil`, booleans or tables) |
+| if-expression `if c then a else b` | an immediately invoked function (not `and`/`or`, which is wrong for `false`/`nil` branches) |
+| generalized iteration `for k, v in t do` | a runtime dispatcher that handles `__iter`, plain tables, `next`, `pairs`/`ipairs` and iterator triples |
+| `@native`, `@checked`, `@deprecated`, `const` | accepted; `const` binds a normal local and the attributes are validated then discarded |
+
+Lowered code is re-parsed with the strict Lua 5.1 parser before it reaches the
+compiler, so a transpiler bug cannot produce a broken build (it raises
+`internal error: transpiled output is not valid Lua 5.1` instead of writing
+something that will not load).
+
+**Syntax only.** `game:GetService`, `Instance.new`, `task.wait`, `workspace`,
+`script`, `typeof` and friends are *runtime* names. Lua 5.1 does not provide
+them and Studfuscator does not invent replacements for them: they stay ordinary
+global reads, the detector lists them in a `[!]` note, and the protected
+program still needs whatever runtime the original needed (Roblox, or your own
+shim). A Roblox script that uses no Luau syntax is plain Lua and takes the
+direct path.
 
 ## Minification
 
@@ -122,8 +215,10 @@ const { obfuscate } = require('./studfuscator.js');
 const { lua, stats, minified } = obfuscate(source, { name: 'input.lua', seed: 1234 });
 // lua      -> the protected program, one line (write it as latin1)
 // minified -> { source, before, after, removed, fallback } for the input
-// stats    -> { protos, constants, instructions, chunks, bytes, lines,
-//               packed: { before, after, fallback } }
+// stats    -> { language, original, source, minified, protos, constants,
+//               instructions, chunks, bytes, lines,
+//               packed: { before, after, fallback },
+//               luau: { features, lowered, runtime } | null }
 
 const { compactOutput } = require('./studfuscator.js');
 compactOutput(lua); // { lua, before, after, lines, fallback } - fold any Lua source
@@ -139,19 +234,25 @@ order, and CLI output mirrors the same steps:
 
 | step | module | what happens |
 | --- | --- | --- |
-| 1 | `src/parser.js` | lex + parse to an AST; 5.2/5.3 syntax is rejected with a targeted message |
-| 2 | `src/minifier.js` | token-based minification, verified by re-lexing and re-parsing before it is accepted |
-| 3 | `src/macro-processor.js` | expands the six `NUC*` macros as AST rewrites |
-| 4 | `src/compiler.js` | AST → register bytecode prototypes (closures, upvalues, multi-value calls) |
-| 5 | `src/constant-encryption.js` | constant pool reordering, encryption, hidden metadata |
-| 6 | `src/instruction-randomizer.js` | code padding with real instructions, operand range validation |
-| 7 | `src/instruction-sharding.js` | plans the shard geometry (sizes, keys, prototype order) |
-| 8 | `src/control-flow.js` | basic-block split + control-flow flattening |
-| 9 | `src/instruction-sharding.js` | cuts the flattened streams into random-keyed shards |
-| 10 | `src/vm-generator.js` | emits the VM, integrity seal and runtime guards |
+| 1 | `src/language-detector.js` | decides Lua 5.1 or Luau from the source text, collects feature tags and runtime globals |
+| 2 | `src/parser.js` | (Lua) lex + parse to an AST; 5.2/5.3 syntax is rejected with a targeted message |
+| 2′ | `src/luau-parser.js` | (Luau) the same parser with the Luau grammar layered on it; types are validated and dropped |
+| 3 | `src/luau-transpiler.js` + `src/lua51-generator.js` | (Luau) lower runtime constructs to Lua 5.1 and emit source, verified by re-parsing |
+| 4 | `src/minifier.js` | token-based minification, verified by re-lexing and re-parsing before it is accepted |
+| 5 | `src/macro-processor.js` | expands the six `NUC*` macros as AST rewrites |
+| 6 | `src/compiler.js` | AST → register bytecode prototypes (closures, upvalues, multi-value calls) |
+| 7 | `src/constant-encryption.js` | constant pool reordering, encryption, hidden metadata |
+| 8 | `src/instruction-randomizer.js` | code padding with real instructions, operand range validation |
+| 9 | `src/instruction-sharding.js` | plans the shard geometry (sizes, keys, prototype order) |
+| 10 | `src/control-flow.js` | basic-block split + control-flow flattening |
+| 11 | `src/instruction-sharding.js` | cuts the flattened streams into random-keyed shards |
+| 12 | `src/vm-generator.js` | emits the VM, integrity seal and runtime guards |
+| 13 | `src/minifier.js` | folds the generated program onto one line, verified the same way |
 
-`obfuscate()` returns `{ lua, stats }` where `stats` reports prototypes,
-constants, instructions, chunks and output size.
+`obfuscate()` returns `{ lua, stats }` where `stats` reports the detected
+language, the input and minified sizes, prototypes, constants, instructions,
+chunks and output size, plus a `luau` record (features found, constructs
+lowered, runtime globals) for Luau input and `null` for Lua.
 
 ## Bytecode and VM design
 
@@ -234,7 +335,10 @@ merely start with `NUC` are untouched.
 
 ## Language support
 
-The full **Lua 5.1** grammar is supported: locals and blocks, all operators and
+Two input languages are accepted, chosen per file from the source itself:
+**Lua 5.1** (direct path) and **Luau** (translated to Lua 5.1 first, see
+[Language detection and Luau](#language-detection-and-luau)). The full
+**Lua 5.1** grammar is supported: locals and blocks, all operators and
 precedence, `while`/`repeat`/numeric and generic `for`, `break`, functions,
 methods and `:`, varargs, multiple assignment and multiple returns, table
 constructors, `nil`/`true`/`false`, long strings and comments, numeric and
@@ -247,14 +351,26 @@ String escapes follow the **5.1 rules exactly**: `\a \b \f \n \r \t \v \\ \" \'`
 special, and any other escaped character denotes itself — so `"\x41"` is the
 four byte string `x41` and `"\q"` is `q`, just like the reference interpreter.
 
-Rejected with a clear message because they do not exist in 5.1: `goto` and
-labels, integer division `//`, bitwise operators, `\z` and `\u{}` escapes.
-5.2+ attributes such as `local x <const>` produce a normal syntax error.
+Rejected with a clear message because they do not exist in 5.1 (and are not
+Luau either): `goto` and labels, bitwise operators, and 5.2+ attributes such as
+`local x <const>`, which produce a normal syntax error. `//` and the `\z` and
+`\u{}` escapes are accepted *as Luau* — in Lua 5.1 source they are rejected
+with a message pointing at the dialect, and in Luau source they are lowered to
+Lua 5.1 equivalents.
+
+Roblox/Luau runtime names (`game`, `workspace`, `script`, `Instance`, `task`,
+`typeof`, `bit32`, `utf8`, `buffer`, `Vector3`, ...) are never renamed, shadowed
+or reinterpreted: the protected program reads them exactly like the original,
+and they only exist if the runtime provides them.
 
 ## Limitations
 
 * **Target is Lua 5.1 only** — the emitted VM uses 5.1 semantics (`unpack`,
   `getfenv`, `__len` on tables not honoured, etc.).
+* **Luau is translated, not emulated.** Syntax is lowered to Lua 5.1, but
+  Luau-only runtime behaviour (Roblox APIs, `typeof`, `bit32`, the Luau
+  standard library, native code generation, the Luau debug and coroutine
+  differences) is not provided. A translated program still needs its runtime.
 * **Error message positions change.** Protected functions correspond to the
   generated file, so `error(msg)` used with the default level, failed `assert`,
   and runtime errors report positions inside `obfuscated.lua` — and because that
@@ -273,13 +389,14 @@ labels, integer division `//`, bitwise operators, `\z` and `\u{}` escapes.
 ## Tests
 
 ```
-npm test                          # corpus suite + sample workflow
+npm test                          # corpus + sample.lua + sample.luau workflows
 npm run test:corpus               # test/cases only
 npm run test:sample               # sample.lua only
+npm run test:luau                 # sample.luau only
 node test/run-tests.js 31         # one corpus case (substring filter)
 ```
 
-Both harnesses auto-detect a Lua interpreter (`lua5.1`, `lua5`, `lua`, `luajit`).
+All harnesses auto-detect a Lua interpreter (`lua5.1`, `lua5`, `lua`, `luajit`).
 
 **`test/run-tests.js`** runs every file in `test/cases/`:
 
@@ -322,11 +439,45 @@ The workflow then:
    and that the file it wrote behaves identically,
 5. re-hashes `sample.lua` and fails if the input changed during the run.
 
+**`test/run-luau-tests.js`** covers the Luau path end to end, and never trusts
+the file name:
+
+1. **Detection.** Five plain-Lua probes (including a Roblox script written in
+   Lua) must be classified as Lua 5.1; sixteen Luau probes must be classified as
+   Luau *and* report the feature they were written to exercise. The same text is
+   detected once as `x.lua` and once as `x.luau` and must come out the same, so
+   the extension cannot influence the result. `sample.luau` must report its
+   sixteen feature tags and its four runtime globals.
+2. **Transpilation.** The sample is parsed, lowered and re-parsed with the
+   strict Lua 5.1 parser, must contain no `::`, `->`, backtick or `//`
+   leftovers, and the transpiled text must itself be detected as plain Lua with
+   no feature tags. It then has to run on a stock interpreter and report
+   `failures: 0` for its own 100+ checks, twice, with identical output.
+3. **Builds.** Three seeds, each required to report `luau`, to record lowered
+   constructs, to be a single line, to load with `loadfile`, to differ from the
+   other builds, and to reproduce the transpiled reference stdout, stderr and
+   exit status byte for byte.
+4. **Runtime references.** A probe using `game:GetService`, `Instance.new`,
+   `task.wait` and `workspace` must keep every one of those calls verbatim in
+   the transpiled source, add no runtime helper, print `game=nil ...` on plain
+   Lua 5.1, and print the same through the obfuscator.
+5. **Errors.** Unknown attributes, malformed interpolations, `local x: = 1`, a
+   table type typo, an unfinished string, plain Lua syntax errors and `goto`
+   must each raise a located message, and a failed build must leave
+   `obfuscated.lua` untouched.
+6. **CLI.** `node studfuscator.js sample.luau` must log detection, the Luau
+   features, parsing, transpilation and the lowered constructs in that order
+   before the unchanged protection steps, warn about the runtime APIs, print the
+   absolute `[SUCCESS] Output:` path, and the file it wrote must behave like the
+   reference. A plain Lua source is checked to report `Detected: Lua 5.1`, to
+   parse directly and never to be transpiled.
+
 Result on Lua 5.1.5:
 
 ```
 31/31 cases passed        (124 obfuscated runs compared against the reference)
 sample: all checks passed (3 builds of 3 seeds)
+luau:   all checks passed (3 builds of 3 seeds)
 ```
 
 A wider fuzz run (8 random seeds x 31 cases = 248 runs) matches on every
@@ -356,8 +507,13 @@ about half a second.
 studfuscator.js              CLI + pipeline orchestration
 package.json                 npm test / npm run build, no dependencies
 sample.lua                   self-checking acceptance program (25 feature areas)
+sample.luau                  the same idea for Luau (14 areas, 100+ checks)
 obfuscated.lua               the only file the CLI writes (project root)
+src/language-detector.js     Lua 5.1 vs Luau detection from the source text
 src/parser.js                lexer and recursive-descent parser for Lua 5.1
+src/luau-parser.js           Luau grammar (types, casts, if-expressions, ...)
+src/luau-transpiler.js       Luau AST -> Lua 5.1 AST lowerings
+src/lua51-generator.js       precedence-correct AST -> Lua 5.1 source emitter
 src/minifier.js              token-based minifier with re-lex/AST verification
 src/compiler.js              AST -> register bytecode compiler
 src/bytecode.js              ISA definition, operand roles, encoding limits
@@ -372,6 +528,7 @@ src/vm-generator.js          emits the virtual machine and loader
 src/utils.js                 deterministic RNG, name generator, helpers
 test/run-tests.js            corpus parity test harness
 test/run-sample-tests.js     sample.lua acceptance workflow
+test/run-luau-tests.js       sample.luau / detection / transpiler workflow
 test/cases/*.lua             31 reference programs
 LICENSE                      MIT licence text
 ```

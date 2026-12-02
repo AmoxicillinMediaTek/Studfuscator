@@ -27,6 +27,9 @@ const BINOPS = {
   '*': { prec: 11, right: false },
   '/': { prec: 11, right: false },
   '%': { prec: 11, right: false },
+  // Floor division exists in Luau only; the Lua 5.1 lexer already rejects the
+  // token, so accepting it here cannot widen the 5.1 grammar.
+  '//': { prec: 11, right: false },
   '^': { prec: 14, right: true },
   '..': { prec: 9, right: true },
   '==': { prec: 6, right: false },
@@ -46,9 +49,19 @@ const UNARY_PREC = 12;
 /* -------------------------------------------------------------------------- */
 
 class Lexer {
-  constructor(source, file) {
+  /**
+   * @param {string} source
+   * @param {string} [file]
+   * @param {object} [options] `{ dialect: 'lua' | 'luau' }`; the Luau dialect
+   *   accepts the Luau keyword/operator set (`::`, `//`, compound assignment,
+   *   backtick interpolation, `->`, `?`, `@`) and the Luau literal extensions
+   *   (binary numbers, `_` separators, `\x`, `\u{}`, `\z` escapes).
+   */
+  constructor(source, file, options) {
     this.src = source;
     this.file = file || '<input>';
+    this.dialect = (options && options.dialect) || 'lua';
+    this.luau = this.dialect === 'luau';
     this.pos = 0;
     this.line = 1;
     this.tokens = [];
@@ -118,18 +131,37 @@ class Lexer {
     return raw;
   }
 
-  readString(quote) {
-    const startLine = this.line;
-    let i = this.pos + 1;
+  /**
+   * Scan a quoted literal up to one of `terminators`.
+   *
+   * Shared by ordinary strings, long-form chunks of a backtick interpolation
+   * literal and the Luau escape extensions, so every dialect decodes bytes
+   * through exactly one code path.
+   *
+   * `from` overrides the start offset (text chunks of an interpolation
+   * literal have no opening delimiter of their own). `allowNewlines` keeps raw
+   * newlines, which Luau interpolation literals permit.
+   *
+   * @returns {{bytes: Buffer, terminated: string}}
+   */
+  scanQuoted(terminators, startLine, from, allowNewlines) {
+    let i = from === undefined ? this.pos + 1 : from;
     const out = [];
     for (;;) {
       if (i >= this.src.length) this.error('unfinished string', startLine);
       const ch = this.src[i];
-      if (ch === quote) {
+      if (terminators.includes(ch)) {
         i++;
-        break;
+        this.pos = i;
+        return { bytes: Buffer.from(out), terminated: ch };
       }
-      if (ch === '\n') this.error('unfinished string', startLine);
+      if (ch === '\n') {
+        if (!allowNewlines) this.error('unfinished string', startLine);
+        out.push(10);
+        this.line++;
+        i++;
+        continue;
+      }
       if (ch === '\\') {
         const esc = this.src[i + 1];
         i += 2;
@@ -153,9 +185,46 @@ class Lexer {
           // Lua 5.1 has no \xNN escape: "\x41" is the four byte string
           // "x41", because unknown escapes keep the escaped character.
           case 'z':
+            if (this.luau) {
+              // Luau (Lua 5.3 semantics): skip all following whitespace.
+              while (i < this.src.length && /\s/.test(this.src[i])) {
+                if (this.src[i] === '\n') this.line++;
+                i++;
+              }
+              break;
+            }
             this.error("\\z escapes require Lua 5.2; the Studfuscator VM targets Lua 5.1", this.line);
             break;
+          case 'x':
+            if (this.luau) {
+              const hex = this.src.substr(i, 2);
+              if (!/^[0-9a-fA-F]{2}$/.test(hex)) this.error('hexadecimal digit expected', this.line);
+              out.push(parseInt(hex, 16));
+              i += 2;
+              break;
+            }
+            out.push(esc.charCodeAt(0));
+            break;
           case 'u':
+            if (this.luau && this.src[i] === '{') {
+              const close = this.src.indexOf('}', i + 1);
+              if (close === -1) this.error('missing \'}\'', this.line);
+              const digits = this.src.slice(i + 1, close);
+              if (!/^[0-9a-fA-F]+$/.test(digits)) this.error('hexadecimal digit expected', this.line);
+              const code = parseInt(digits, 16);
+              if (code > 0x7fffffff) this.error('value out of range', this.line);
+              // Encode the code point as UTF-8, exactly like a literal.
+              if (code < 0x80) out.push(code);
+              else if (code < 0x800) out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+              else if (code < 0x10000) {
+                out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+              } else {
+                out.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f),
+                  0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+              }
+              i = close + 1;
+              break;
+            }
             this.error("\\u{} escapes require Lua 5.3; the Studfuscator VM targets Lua 5.1", this.line);
             break;
           default: {
@@ -202,7 +271,156 @@ class Lexer {
     return Buffer.from(out);
   }
 
+  /** Read a single/double quoted string literal (all dialects). */
+  readString(quote) {
+    const startLine = this.line;
+    return this.scanQuoted([quote], startLine).bytes;
+  }
+
+  /**
+   * Read a Luau backtick interpolation literal.
+   *
+   * The literal is split into text chunks and `{expression}` regions; the
+   * expression source is kept verbatim (with its line) so the parser can
+   * recursively parse it. Returned as `{ type: 'interp', parts }`.
+   */
+  readInterp() {
+    const startLine = this.line;
+    const parts = [];
+    for (;;) {
+      const chunk = this.scanQuoted(['`', '{'], startLine, this.pos, true);
+      if (chunk.bytes.length) parts.push({ kind: 'text', bytes: chunk.bytes });
+      if (chunk.terminated === '`') break;
+      if (this.src[this.pos] === '{') {
+        this.error("'{{' is not allowed inside an interpolated string", startLine);
+      }
+      // The cursor now sits just past the '{' of an expression region.
+      const exprStart = this.pos;
+      const exprLine = this.line;
+      this.skipInterpRegion();
+      parts.push({ kind: 'expr', source: this.src.slice(exprStart, this.pos - 1), line: exprLine });
+    }
+    this.tokens.push({ type: 'interp', value: '<interp>', parts, line: startLine, s: this.tokStart, e: this.pos });
+    return null;
+  }
+
+  /**
+   * Advance past the balanced `{...}` body of an interpolation region.
+   *
+   * Nested braces, strings, long strings, comments and nested backtick
+   * literals are skipped so the closing brace is the matching one. On return
+   * the cursor sits just past that closing brace.
+   */
+  skipInterpRegion() {
+    let depth = 1;
+    while (depth > 0) {
+      if (this.pos >= this.src.length) this.error('unfinished interpolation expression');
+      const ch = this.src[this.pos];
+      if (ch === '\n') {
+        this.line++;
+        this.pos++;
+        continue;
+      }
+      if (ch === '-' && this.src[this.pos + 1] === '-') {
+        while (this.pos < this.src.length && this.src[this.pos] !== '\n') this.pos++;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        this.scanQuoted([ch], this.line);
+        continue;
+      }
+      if (ch === '[') {
+        const lb = this.readLongBracket();
+        if (lb !== null) continue;
+      }
+      if (ch === '`') {
+        this.pos++;
+        this.skipInterpBody();
+        continue;
+      }
+      if (ch === '{') depth++;
+      if (ch === '}') depth--;
+      this.pos++;
+    }
+  }
+
+  /** Skip a nested backtick literal (the cursor starts after its backtick). */
+  skipInterpBody() {
+    for (;;) {
+      const chunk = this.scanQuoted(['`', '{'], this.line, this.pos, true);
+      if (chunk.terminated === '`') return;
+      this.skipInterpRegion();
+    }
+  }
+
+  /** Luau numeral literals: binary prefix and `_` digit separators. */
+  readNumberLuau() {
+    const start = this.pos;
+    const startLine = this.line;
+    const isHex = this.peek() === '0' && (this.peek(1) === 'x' || this.peek(1) === 'X');
+    const isBin = this.peek() === '0' && (this.peek(1) === 'b' || this.peek(1) === 'B');
+    const bad = (raw) => this.error(`malformed number near '${raw}'`, startLine);
+    const skipSeparators = (isDigit) => {
+      for (;;) {
+        const ch = this.peek();
+        if (ch === '_') {
+          // A separator must sit between two digits.
+          if (!isDigit(this.src[this.pos - 1]) || !isDigit(this.src[this.pos + 1])) bad(this.src.slice(start, this.pos + 2));
+          this.pos++;
+          continue;
+        }
+        if (ch && isDigit(ch)) {
+          this.pos++;
+          continue;
+        }
+        return;
+      }
+    };
+    if (isBin) {
+      this.pos += 2;
+      if (this.peek() === '_') this.pos++; // Luau allows a separator right after the prefix (0b_0101)
+      const digitsStart = this.pos;
+      skipSeparators((ch) => ch === '0' || ch === '1');
+      if (this.pos === digitsStart) bad(this.src.slice(start, this.pos + 1));
+      if (this.isAlnum(this.peek() || '') || this.peek() === '.') bad(this.src.slice(start, this.pos + 1));
+      const raw = this.src.slice(start, this.pos);
+      return { raw, value: parseInt(raw.slice(2).replace(/_/g, ''), 2) };
+    }
+    if (isHex) {
+      this.pos += 2;
+      if (this.peek() === '_') this.pos++; // Luau allows a separator right after the prefix (0x_FF)
+      skipSeparators((ch) => /[0-9a-fA-F]/.test(ch));
+      if (this.peek() === '.') {
+        this.pos++;
+        skipSeparators((ch) => /[0-9a-fA-F]/.test(ch));
+      }
+      if (this.peek() === 'p' || this.peek() === 'P') {
+        this.pos++;
+        if (this.peek() === '+' || this.peek() === '-') this.pos++;
+        skipSeparators((ch) => this.isDigit(ch));
+      }
+    } else {
+      skipSeparators((ch) => this.isDigit(ch));
+      if (this.peek() === '.') {
+        this.pos++;
+        skipSeparators((ch) => this.isDigit(ch));
+      }
+      if (this.peek() === 'e' || this.peek() === 'E') {
+        this.pos++;
+        if (this.peek() === '+' || this.peek() === '-') this.pos++;
+        skipSeparators((ch) => this.isDigit(ch));
+      }
+    }
+    const raw = this.src.slice(start, this.pos);
+    if (this.isAlnum(this.peek() || '')) bad(this.src.slice(start, this.pos + 1));
+    const plain = raw.replace(/_/g, '');
+    const value = isHex ? parseHexNumber(plain) : Number(plain);
+    if (value === null || Number.isNaN(value)) bad(raw);
+    return { raw, value };
+  }
+
   readNumber() {
+    if (this.luau) return this.readNumberLuau();
     const start = this.pos;
     const startLine = this.line;
     if (this.peek() === '0' && (this.peek(1) === 'x' || this.peek(1) === 'X')) {
@@ -317,10 +535,22 @@ class Lexer {
         }
       }
 
+      // Luau interpolation literals.
+      if (this.luau && ch === '`') {
+        this.pos++;
+        this.readInterp();
+        continue;
+      }
+
       // Operators / punctuation.
       const three = src.substr(this.pos, 3);
       if (three === '...') {
         this.pushToken({ type: 'symbol', value: '...', line });
+        this.pos += 3;
+        continue;
+      }
+      if (this.luau && (three === '..=' || three === '//=')) {
+        this.pushToken({ type: 'symbol', value: three, line });
         this.pos += 3;
         continue;
       }
@@ -330,10 +560,21 @@ class Lexer {
         this.pos += 2;
         continue;
       }
+      if (this.luau && (two === '+=' || two === '-=' || two === '*=' || two === '/=' ||
+          two === '%=' || two === '^=' || two === '//' || two === '::' || two === '->')) {
+        this.pushToken({ type: 'symbol', value: two, line });
+        this.pos += 2;
+        continue;
+      }
+      if (this.luau && (ch === '&' || ch === '|' || ch === '?' || ch === '@')) {
+        this.pushToken({ type: 'symbol', value: ch, line });
+        this.pos++;
+        continue;
+      }
       if (two === '//') {
         this.error("'//' (floor division) is Lua 5.3 syntax; the Studfuscator VM targets Lua 5.1", line);
       }
-      if (two === '<<' || two === '>>') {
+      if (!this.luau && (two === '<<' || two === '>>')) {
         this.error("bitwise operators are Lua 5.3 syntax; the Studfuscator VM targets Lua 5.1", line);
       }
       if (two === '::') {
@@ -392,9 +633,10 @@ function parseHexNumber(raw) {
 /* -------------------------------------------------------------------------- */
 
 class Parser {
-  constructor(source, file) {
+  constructor(source, file, options) {
     this.file = file || '<input>';
-    this.tokens = new Lexer(source, this.file).tokenize();
+    this.dialect = (options && options.dialect) || 'lua';
+    this.tokens = new Lexer(source, this.file, { dialect: this.dialect }).tokenize();
     this.pos = 0;
   }
 
@@ -868,14 +1110,15 @@ class Parser {
  * Parse Lua source.
  *
  * @param {string} source Lua 5.1 text
- * @param {string|object} [options] file name, or `{ filename }`
+ * @param {string|object} [options] file name, or `{ filename, dialect }`
  * @returns {object} chunk AST
  */
 function parse(source, options) {
   const file = typeof options === 'string'
     ? options
     : (options && options.filename) || '<input>';
-  return new Parser(source, file).parseChunk();
+  const dialect = typeof options === 'object' && options ? options.dialect : 'lua';
+  return new Parser(source, file, { dialect }).parseChunk();
 }
 
 module.exports = { parse, Parser, Lexer, KEYWORDS };

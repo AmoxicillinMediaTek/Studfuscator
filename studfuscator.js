@@ -6,16 +6,20 @@
  *
  *   node studfuscator.js sample.lua
  *
- * Reads a Lua 5.1 source file, minifies it syntactically, compiles it to a
- * custom register bytecode, applies every protection pass and writes the
- * protected program to `obfuscated.lua` next to this script.  There is nothing
- * to configure: the single command above always runs the full pipeline.
+ * Reads a Lua 5.1 or Luau source file, minifies it syntactically, compiles it
+ * to a custom register bytecode, applies every protection pass and writes the
+ * protected program to `obfuscated.lua` next to this script.  The dialect is
+ * detected from the source itself; Luau is first translated to Lua 5.1 and
+ * then follows the identical pipeline.  There is nothing to configure: the
+ * single command above always runs the full pipeline.
  */
 
 const fs = require('fs');
 const path = require('path');
 
 const { parse } = require('./src/parser');
+const { detect } = require('./src/language-detector');
+const { Transpiler } = require('./src/luau-transpiler');
 const { minify } = require('./src/minifier');
 const { compile } = require('./src/compiler');
 const { processMacros } = require('./src/macro-processor');
@@ -38,15 +42,32 @@ const BANNER = [
   '|_____/ \\__|\\__,_|\\__,_|_|  \\__,_|___/\\__\\___|\\__,_|',
 ].join('\n');
 
+/** `[{feature, count}]` -> `"type-annotation x5, continue x2"`. */
+function summarize(features) {
+  return features
+    .filter((f) => f && f.count > 0)
+    .sort((a, b) => b.count - a.count || String(a.feature).localeCompare(String(b.feature)))
+    .map((f) => `${f.feature} x${f.count}`)
+    .join(', ');
+}
+
+/** `{if expression: 2}` -> `"if expression x2"`. */
+function summarizeCounts(counts) {
+  return Object.keys(counts)
+    .sort((a, b) => counts[b] - counts[a] || a.localeCompare(b))
+    .map((key) => `${key} x${counts[key]}`)
+    .join(', ');
+}
+
 /**
  * Run the whole pipeline over `source` and return the protected Lua program.
  *
  * Order of the passes is the order reported to the CLI:
- *   parse -> minify -> compile -> encrypt -> randomize -> shard
- *         -> flatten -> generate (which applies the integrity checks).
+ *   detect -> [transpile] -> parse -> minify -> compile -> encrypt -> randomize
+ *          -> shard -> flatten -> generate (which applies the integrity checks).
  *
- * @param {string} source Lua 5.1 source text
- * @param {object} [options] { name, log, seed }
+ * @param {string} source Lua 5.1 or Luau source text
+ * @param {object} [options] { name, log, warn, seed }
  * @returns {{lua: string, stats: object}}
  */
 /**
@@ -75,17 +96,46 @@ function compactOutput(lua, name) {
 function obfuscate(source, options) {
   const opts = options || {};
   const log = opts.log || (() => {});
+  const warn = opts.warn || (() => {});
   const name = opts.name || 'input.lua';
   const seed = opts.seed !== undefined
     ? opts.seed
     : (Date.now() ^ (Math.random() * 0xffffffff)) >>> 0;
   const rng = new Rng(seed);
 
-  log('Parsing Lua source');
-  parse(source, { filename: name });
+  // The dialect comes from the source text, not from the file extension: a
+  // `.luau` file that only uses plain Lua stays on the direct path.
+  log('Detecting source language...');
+  const detection = detect(source, { filename: name });
+  const language = detection.language;
+  log(language === 'luau' ? 'Detected: Luau' : 'Detected: Lua 5.1');
+
+  let luaSource = source;
+  let transpile = null;
+  if (language === 'luau') {
+    if (detection.runtime.length) {
+      warn(`Runtime APIs referenced: ${detection.runtime.join(', ')}`);
+    }
+    if (detection.features.length) {
+      log(`Luau features: ${summarize(detection.features)}`);
+    }
+    log('Parsing Luau source');
+    log('Transpiling Luau to Lua 5.1');
+    transpile = new Transpiler({ filename: name }).transpile(detection.ast);
+    luaSource = transpile.source;
+    if (Object.keys(transpile.counts).length) {
+      log(`Lowered constructs: ${summarizeCounts(transpile.counts)}`);
+    }
+  } else {
+    if (detection.runtime.length) {
+      warn(`Runtime APIs referenced: ${detection.runtime.join(', ')}`);
+    }
+    log('Parsing Lua source');
+    parse(source, { filename: name });
+  }
 
   log('Minifying source');
-  const minified = minify(source, { name });
+  const minified = minify(luaSource, { name });
 
   log('Compiling custom bytecode');
   const names = new NameGen(rng);
@@ -119,6 +169,8 @@ function obfuscate(source, options) {
   return {
     lua: packed.lua,
     stats: {
+      language,
+      original: Buffer.byteLength(source, 'latin1'),
       source: minified.before,
       minified: minified.after,
       protos: protos.length,
@@ -128,6 +180,9 @@ function obfuscate(source, options) {
       bytes: Buffer.byteLength(packed.lua, 'latin1'),
       lines: packed.lines,
       packed: { before: packed.before, after: packed.after, fallback: packed.fallback },
+      luau: language === 'luau'
+        ? { features: detection.features, lowered: transpile.counts, runtime: detection.runtime }
+        : null,
     },
   };
 }
@@ -169,6 +224,7 @@ function main(argv) {
     result = obfuscate(source, {
       name: input,
       log: (line) => out.write(`[+] ${line}\n`),
+      warn: (line) => out.write(`[!] ${line}\n`),
     });
   } catch (err) {
     out.write(`[!] ${err && err.message ? err.message : err}\n`);
@@ -188,6 +244,6 @@ function main(argv) {
   out.write(`\n[SUCCESS] Output: ${OUTPUT_PATH}\n`);
 }
 
-module.exports = { obfuscate, compactOutput, main, OUTPUT_NAME, OUTPUT_PATH, BANNER };
+module.exports = { obfuscate, compactOutput, main, summarize, summarizeCounts, OUTPUT_NAME, OUTPUT_PATH, BANNER };
 
 if (require.main === module) main(process.argv);
