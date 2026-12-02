@@ -1,0 +1,28 @@
+{
+  "name": "studfuscator",
+  "version": "1.0.0",
+  "description": "Studfuscator - advanced Lua obfuscator: custom bytecode compiler and per-build virtual machine generator for Lua 5.1",
+  "main": "studfuscator.js",
+  "bin": {
+    "studfuscator": "studfuscator.js"
+  },
+  "scripts": {
+    "test": "node test/run-tests.js && node test/run-sample-tests.js",
+    "test:corpus": "node test/run-tests.js",
+    "test:sample": "node test/run-sample-tests.js",
+    "build": "node studfuscator.js"
+  },
+  "engines": {
+    "node": ">=16"
+  },
+  "keywords": [
+    "lua",
+    "obfuscator",
+    "vm",
+    "bytecode",
+    "compiler"
+  ],
+  "license": "MIT",
+  "private": true,
+  "dependencies": {}
+}

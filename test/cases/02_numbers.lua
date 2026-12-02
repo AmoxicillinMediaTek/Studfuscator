@@ -1,0 +1,8 @@
+print(1 / 0, -1 / 0, 0 / 0)
+print(2 ^ 53 == 2 ^ 53 + 1)
+print(0.1 + 0.2)
+print(string.format("%.17g", 0.1))
+print(tonumber("nan"), tonumber("0x10"), tonumber("1e3"), tonumber("z"))
+print(math.floor(-2.5), math.ceil(-2.5), math.fmod(-7, 3))
+print(3 % -2, -3 % 2, 2 ^ -1, -2 ^ 2)
+print(#"")

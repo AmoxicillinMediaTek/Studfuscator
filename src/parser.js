@@ -1,0 +1,881 @@
+'use strict';
+
+/**
+ * Studfuscator - Lua 5.1 lexer and recursive-descent parser.
+ *
+ * Produces a fully structured AST (no regex parsing anywhere). The grammar
+ * implemented is the complete Lua 5.1 grammar including long strings/comments,
+ * hexadecimal numerals, all escape sequences, method definitions, varargs,
+ * multiple assignment, and the full operator precedence table.
+ *
+ * Syntax introduced by Lua 5.2+ (goto/labels, bitwise operators, floor
+ * division, \z and \u{} escapes) is detected and reported as an explicit
+ * diagnostic instead of being silently mis-compiled.
+ */
+
+const { StudError } = require('./utils');
+
+const KEYWORDS = new Set([
+  'and', 'break', 'do', 'else', 'elseif', 'end', 'false', 'for', 'function',
+  'if', 'in', 'local', 'nil', 'not', 'or', 'repeat', 'return', 'then',
+  'true', 'until', 'while',
+]);
+
+const BINOPS = {
+  '+': { prec: 10, right: false },
+  '-': { prec: 10, right: false },
+  '*': { prec: 11, right: false },
+  '/': { prec: 11, right: false },
+  '%': { prec: 11, right: false },
+  '^': { prec: 14, right: true },
+  '..': { prec: 9, right: true },
+  '==': { prec: 6, right: false },
+  '~=': { prec: 6, right: false },
+  '<': { prec: 6, right: false },
+  '>': { prec: 6, right: false },
+  '<=': { prec: 6, right: false },
+  '>=': { prec: 6, right: false },
+  and: { prec: 5, right: false },
+  or: { prec: 4, right: false },
+};
+
+const UNARY_PREC = 12;
+
+/* -------------------------------------------------------------------------- */
+/* Lexer                                                                       */
+/* -------------------------------------------------------------------------- */
+
+class Lexer {
+  constructor(source, file) {
+    this.src = source;
+    this.file = file || '<input>';
+    this.pos = 0;
+    this.line = 1;
+    this.tokens = [];
+  }
+
+  error(msg, line) {
+    throw new StudError(msg, { file: this.file, line: line || this.line });
+  }
+
+  peek(off) {
+    return this.src[this.pos + (off || 0)];
+  }
+
+  /** Record the source span of a token (used by the syntax-aware minifier). */
+  pushToken(tok) {
+    tok.s = this.tokStart;
+    // Symbols are pushed before the cursor advances, so fall back to the token
+    // text length; names, numbers and strings already consumed their span.
+    tok.e = this.pos > tok.s ? this.pos : tok.s + String(tok.value).length;
+    this.tokens.push(tok);
+    return tok;
+  }
+
+  isDigit(ch) {
+    return ch >= '0' && ch <= '9';
+  }
+
+  isAlpha(ch) {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_';
+  }
+
+  isAlnum(ch) {
+    return this.isAlpha(ch) || this.isDigit(ch);
+  }
+
+  /** Try to read a long bracket [[ ... ]] / [==[ ... ]==]; returns null if absent. */
+  readLongBracket() {
+    const startLine = this.line;
+    if (this.peek() !== '[') return null;
+    let i = this.pos + 1;
+    let level = 0;
+    while (this.src[i] === '=') {
+      level++;
+      i++;
+    }
+    if (this.src[i] !== '[') return null;
+    i++;
+    // Skip an immediate newline.
+    if (this.src[i] === '\r') {
+      i++;
+      if (this.src[i] === '\n') i++;
+      this.line++;
+    } else if (this.src[i] === '\n') {
+      i++;
+      if (this.src[i] === '\r') i++;
+      this.line++;
+    }
+    const close = ']' + '='.repeat(level) + ']';
+    const end = this.src.indexOf(close, i);
+    if (end === -1) this.error('unfinished long string/comment', startLine);
+    const raw = this.src.slice(i, end);
+    // Count newlines.
+    for (let k = 0; k < raw.length; k++) {
+      if (raw[k] === '\n') this.line++;
+    }
+    this.pos = end + close.length;
+    return raw;
+  }
+
+  readString(quote) {
+    const startLine = this.line;
+    let i = this.pos + 1;
+    const out = [];
+    for (;;) {
+      if (i >= this.src.length) this.error('unfinished string', startLine);
+      const ch = this.src[i];
+      if (ch === quote) {
+        i++;
+        break;
+      }
+      if (ch === '\n') this.error('unfinished string', startLine);
+      if (ch === '\\') {
+        const esc = this.src[i + 1];
+        i += 2;
+        switch (esc) {
+          case 'a': out.push(7); break;
+          case 'b': out.push(8); break;
+          case 'f': out.push(12); break;
+          case 'n': out.push(10); break;
+          case 'r': out.push(13); break;
+          case 't': out.push(9); break;
+          case 'v': out.push(11); break;
+          case '\\': out.push(92); break;
+          case '"': out.push(34); break;
+          case "'": out.push(39); break;
+          case '\n': out.push(10); this.line++; break;
+          case '\r':
+            out.push(10);
+            this.line++;
+            if (this.src[i] === '\n') i++;
+            break;
+          // Lua 5.1 has no \xNN escape: "\x41" is the four byte string
+          // "x41", because unknown escapes keep the escaped character.
+          case 'z':
+            this.error("\\z escapes require Lua 5.2; the Studfuscator VM targets Lua 5.1", this.line);
+            break;
+          case 'u':
+            this.error("\\u{} escapes require Lua 5.3; the Studfuscator VM targets Lua 5.1", this.line);
+            break;
+          default: {
+            if (this.isDigit(esc)) {
+              let num = '';
+              let k = i - 1;
+              while (num.length < 3 && this.isDigit(this.src[k])) {
+                num += this.src[k];
+                k++;
+              }
+              i = k;
+              const val = parseInt(num, 10);
+              if (val > 255) this.error('decimal escape too large', this.line);
+              out.push(val);
+            } else {
+              // 5.1 rule: an unknown escape denotes the character itself.
+              out.push(esc.charCodeAt(0));
+            }
+          }
+        }
+        continue;
+      }
+      const code = this.src.codePointAt(i);
+      if (code > 0xffff) {
+        i += 2;
+      } else {
+        i += 1;
+      }
+      // Encode as UTF-8 bytes (Lua strings are byte strings).
+      if (code < 0x80) out.push(code);
+      else if (code < 0x800) out.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+      else if (code < 0x10000) {
+        out.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+      } else {
+        out.push(
+          0xf0 | (code >> 18),
+          0x80 | ((code >> 12) & 0x3f),
+          0x80 | ((code >> 6) & 0x3f),
+          0x80 | (code & 0x3f),
+        );
+      }
+    }
+    this.pos = i;
+    return Buffer.from(out);
+  }
+
+  readNumber() {
+    const start = this.pos;
+    const startLine = this.line;
+    if (this.peek() === '0' && (this.peek(1) === 'x' || this.peek(1) === 'X')) {
+      this.pos += 2;
+      while (/[0-9a-fA-F]/.test(this.peek() || '')) this.pos++;
+      if (this.peek() === '.') {
+        this.pos++;
+        while (/[0-9a-fA-F]/.test(this.peek() || '')) this.pos++;
+      }
+      if (this.peek() === 'p' || this.peek() === 'P') {
+        if (!/^[0-9a-fA-F]*(\.[0-9a-fA-F]*)?/.test(this.src.slice(start + 2, this.pos + 1))) {
+          this.error('malformed number', startLine);
+        }
+        this.pos++;
+        if (this.peek() === '+' || this.peek() === '-') this.pos++;
+        while (this.isDigit(this.peek() || '')) this.pos++;
+      }
+      const raw = this.src.slice(start, this.pos);
+      const value = parseHexNumber(raw);
+      if (value === null) this.error(`malformed number near '${raw}'`, startLine);
+      return { raw, value };
+    }
+    while (this.isDigit(this.peek() || '')) this.pos++;
+    if (this.peek() === '.') {
+      this.pos++;
+      while (this.isDigit(this.peek() || '')) this.pos++;
+    }
+    if (this.peek() === 'e' || this.peek() === 'E') {
+      this.pos++;
+      if (this.peek() === '+' || this.peek() === '-') this.pos++;
+      while (this.isDigit(this.peek() || '')) this.pos++;
+    }
+    const raw = this.src.slice(start, this.pos);
+    const value = Number(raw);
+    if (Number.isNaN(value)) this.error(`malformed number near '${raw}'`, startLine);
+    return { raw, value };
+  }
+
+  tokenize() {
+    const src = this.src;
+    let i = 0;
+    // Skip a shebang / leading '#' line, like the Lua standalone interpreter.
+    if (src[0] === '#') {
+      while (i < src.length && src[i] !== '\n') i++;
+    }
+    this.pos = i;
+
+    while (this.pos < src.length) {
+      const ch = src[this.pos];
+      if (ch === '\n') {
+        this.line++;
+        this.pos++;
+        continue;
+      }
+      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\v' || ch === '\f') {
+        this.pos++;
+        continue;
+      }
+      this.tokStart = this.pos;
+      const line = this.line;
+
+      // Comments.
+      if (ch === '-' && src[this.pos + 1] === '-') {
+        this.pos += 2;
+        if (this.peek() === '[') {
+          const saved = this.pos;
+          const lb = this.readLongBracket();
+          if (lb === null) {
+            this.pos = saved;
+            while (this.pos < src.length && src[this.pos] !== '\n') this.pos++;
+          }
+          continue;
+        }
+        while (this.pos < src.length && src[this.pos] !== '\n') this.pos++;
+        continue;
+      }
+
+      // Names / keywords.
+      if (this.isAlpha(ch)) {
+        const start = this.pos;
+        while (this.isAlnum(this.peek() || '')) this.pos++;
+        const name = src.slice(start, this.pos);
+        if (name === 'goto') {
+          this.error("'goto' is Lua 5.2 syntax; the Studfuscator VM targets Lua 5.1", line);
+        }
+        this.pushToken(KEYWORDS.has(name)
+          ? { type: 'keyword', value: name, line }
+          : { type: 'name', value: name, line });
+        continue;
+      }
+
+      // Numbers.
+      if (this.isDigit(ch) || (ch === '.' && this.isDigit(src[this.pos + 1]))) {
+        const num = this.readNumber();
+        this.pushToken({ type: 'number', value: num.value, raw: num.raw, line });
+        continue;
+      }
+
+      // Strings.
+      if (ch === '"' || ch === "'") {
+        const bytes = this.readString(ch);
+        this.pushToken({ type: 'string', value: bytes, line });
+        continue;
+      }
+
+      // Long strings.
+      if (ch === '[' && (src[this.pos + 1] === '[' || src[this.pos + 1] === '=')) {
+        const lb = this.readLongBracket();
+        if (lb !== null) {
+          this.pushToken({ type: 'string', value: Buffer.from(lb, 'utf8'), line });
+          continue;
+        }
+      }
+
+      // Operators / punctuation.
+      const three = src.substr(this.pos, 3);
+      if (three === '...') {
+        this.pushToken({ type: 'symbol', value: '...', line });
+        this.pos += 3;
+        continue;
+      }
+      const two = src.substr(this.pos, 2);
+      if (two === '..' || two === '==' || two === '~=' || two === '<=' || two === '>=') {
+        this.pushToken({ type: 'symbol', value: two, line });
+        this.pos += 2;
+        continue;
+      }
+      if (two === '//') {
+        this.error("'//' (floor division) is Lua 5.3 syntax; the Studfuscator VM targets Lua 5.1", line);
+      }
+      if (two === '<<' || two === '>>') {
+        this.error("bitwise operators are Lua 5.3 syntax; the Studfuscator VM targets Lua 5.1", line);
+      }
+      if (two === '::') {
+        this.error("labels ('::') are Lua 5.2 syntax; the Studfuscator VM targets Lua 5.1", line);
+      }
+      if ('+-*/%^#<>=(){}[];:,."\''.includes(ch)) {
+        if (ch === '&' || ch === '|') {
+          this.error(`bitwise operator '${ch}' is Lua 5.3 syntax`, line);
+        }
+        this.pushToken({ type: 'symbol', value: ch, line });
+        this.pos++;
+        continue;
+      }
+      if (ch === '&' || ch === '|') {
+        this.error(`bitwise operator '${ch}' is Lua 5.3 syntax; the Studfuscator VM targets Lua 5.1`, line);
+      }
+      if (ch === '~') {
+        this.error("'~' (bitwise xor) is Lua 5.3 syntax; the Studfuscator VM targets Lua 5.1", line);
+      }
+      if (ch === '!') {
+        this.error("'!' is not a valid Lua operator (use 'not')", line);
+      }
+      this.error(`unexpected symbol near '${ch}'`, line);
+    }
+    this.pushToken({ type: 'eof', value: '<eof>', line: this.line });
+    return this.tokens;
+  }
+}
+
+function parseHexNumber(raw) {
+  let s = raw.slice(2);
+  let exp = 0;
+  const pIdx = s.search(/[pP]/);
+  if (pIdx >= 0) {
+    exp = parseInt(s.slice(pIdx + 1), 10) || 0;
+    s = s.slice(0, pIdx);
+  }
+  const dot = s.indexOf('.');
+  let mantissa = 0;
+  if (dot >= 0) {
+    const intPart = s.slice(0, dot) || '0';
+    const fracPart = s.slice(dot + 1) || '0';
+    mantissa = parseInt(intPart, 16) || 0;
+    for (let i = 0; i < fracPart.length; i++) {
+      mantissa += parseInt(fracPart[i], 16) / Math.pow(16, i + 1);
+    }
+  } else {
+    mantissa = parseInt(s, 16);
+  }
+  if (Number.isNaN(mantissa)) return null;
+  return mantissa * Math.pow(2, exp);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Parser                                                                      */
+/* -------------------------------------------------------------------------- */
+
+class Parser {
+  constructor(source, file) {
+    this.file = file || '<input>';
+    this.tokens = new Lexer(source, this.file).tokenize();
+    this.pos = 0;
+  }
+
+  get tok() {
+    return this.tokens[this.pos];
+  }
+
+  get line() {
+    return this.tok.line;
+  }
+
+  errorAt(msg, tok) {
+    const t = tok || this.tok;
+    throw new StudError(msg, { file: this.file, line: t.line });
+  }
+
+  expectSymbol(sym) {
+    const t = this.tok;
+    if (t.type !== 'symbol' || t.value !== sym) {
+      this.errorAt(`'${sym}' expected near '${t.value}'`, t);
+    }
+    this.pos++;
+  }
+
+  expectKeyword(kw) {
+    const t = this.tok;
+    if (t.type !== 'keyword' || t.value !== kw) {
+      this.errorAt(`'${kw}' expected near '${t.value}'`, t);
+    }
+    this.pos++;
+  }
+
+  testSymbol(sym) {
+    const t = this.tok;
+    if (t.type === 'symbol' && t.value === sym) {
+      this.pos++;
+      return true;
+    }
+    return false;
+  }
+
+  testKeyword(kw) {
+    const t = this.tok;
+    if (t.type === 'keyword' && t.value === kw) {
+      this.pos++;
+      return true;
+    }
+    return false;
+  }
+
+  checkName() {
+    const t = this.tok;
+    if (t.type !== 'name') this.errorAt(`<name> expected near '${t.value}'`, t);
+    this.pos++;
+    return t.value;
+  }
+
+  /* ----------------------------- statements ----------------------------- */
+
+  parseChunk() {
+    const body = this.parseBlock();
+    if (this.tok.type !== 'eof') {
+      this.errorAt(`'<eof>' expected near '${this.tok.value}'`);
+    }
+    return { type: 'Chunk', body, line: 1 };
+  }
+
+  blockEnd() {
+    const t = this.tok;
+    if (t.type === 'eof') return true;
+    return t.type === 'keyword' && (t.value === 'end' || t.value === 'else' || t.value === 'elseif' || t.value === 'until');
+  }
+
+  parseBlock() {
+    const line = this.line;
+    const stats = [];
+    for (;;) {
+      if (this.blockEnd()) break;
+      if (this.tok.type === 'keyword' && this.tok.value === 'return') {
+        stats.push(this.parseReturn());
+        break;
+      }
+      const st = this.parseStatement();
+      if (st) {
+        stats.push(st);
+        // Lua 5.1 allows exactly one optional ';' after a statement
+        // (`chunk ::= {stat [';']}`); a stray ';' is a syntax error there.
+        this.testSymbol(';');
+      }
+    }
+    return { type: 'Block', stats, line };
+  }
+
+  parseReturn() {
+    const line = this.line;
+    this.expectKeyword('return');
+    let exprs = [];
+    if (!this.blockEnd() && !this.testSymbol(';')) {
+      exprs = this.parseExprList();
+    }
+    this.testSymbol(';');
+    return { type: 'ReturnStatement', exprs, line };
+  }
+
+  parseStatement() {
+    const t = this.tok;
+    const line = t.line;
+    if (t.type === 'keyword') {
+      switch (t.value) {
+        case 'break':
+          this.pos++;
+          return { type: 'BreakStatement', line };
+        case 'do': {
+          this.pos++;
+          const body = this.parseBlock();
+          this.expectKeyword('end');
+          return { type: 'DoStatement', body, line };
+        }
+        case 'while': {
+          this.pos++;
+          const cond = this.parseExpr();
+          this.expectKeyword('do');
+          const body = this.parseBlock();
+          this.expectKeyword('end');
+          return { type: 'WhileStatement', cond, body, line };
+        }
+        case 'repeat': {
+          this.pos++;
+          const body = this.parseBlock();
+          this.expectKeyword('until');
+          const cond = this.parseExpr();
+          return { type: 'RepeatStatement', body, cond, line };
+        }
+        case 'if':
+          return this.parseIf();
+        case 'for':
+          return this.parseFor();
+        case 'function':
+          return this.parseFunctionStatement();
+        case 'local':
+          return this.parseLocal();
+        default:
+          break;
+      }
+    }
+    return this.parseExprStatement();
+  }
+
+  parseIf() {
+    const line = this.line;
+    this.expectKeyword('if');
+    const clauses = [];
+    const cond = this.parseExpr();
+    this.expectKeyword('then');
+    const body = this.parseBlock();
+    clauses.push({ cond, body });
+    while (this.tok.type === 'keyword' && this.tok.value === 'elseif') {
+      this.pos++;
+      const c = this.parseExpr();
+      this.expectKeyword('then');
+      const b = this.parseBlock();
+      clauses.push({ cond: c, body: b });
+    }
+    let elseBody = null;
+    if (this.testKeyword('else')) {
+      elseBody = this.parseBlock();
+    }
+    this.expectKeyword('end');
+    return { type: 'IfStatement', clauses, elseBody, line };
+  }
+
+  parseFor() {
+    const line = this.line;
+    this.expectKeyword('for');
+    const firstName = this.checkName();
+    if (this.testSymbol('=')) {
+      const init = this.parseExpr();
+      this.expectSymbol(',');
+      const limit = this.parseExpr();
+      let step = null;
+      if (this.testSymbol(',')) step = this.parseExpr();
+      this.expectKeyword('do');
+      const body = this.parseBlock();
+      this.expectKeyword('end');
+      return { type: 'NumericForStatement', name: firstName, init, limit, step, body, line };
+    }
+    const names = [firstName];
+    while (this.testSymbol(',')) names.push(this.checkName());
+    this.expectKeyword('in');
+    const exprs = this.parseExprList();
+    this.expectKeyword('do');
+    const body = this.parseBlock();
+    this.expectKeyword('end');
+    return { type: 'GenericForStatement', names, exprs, body, line };
+  }
+
+  parseFunctionStatement() {
+    const line = this.line;
+    this.expectKeyword('function');
+    let target = { type: 'Name', name: this.checkName(), line };
+    let isMethod = false;
+    for (;;) {
+      if (this.testSymbol('.')) {
+        const name = this.checkName();
+        target = { type: 'Index', obj: target, key: { type: 'String', value: Buffer.from(name, 'utf8'), line }, keyName: name, line };
+      } else if (this.testSymbol(':')) {
+        const name = this.checkName();
+        target = { type: 'Index', obj: target, key: { type: 'String', value: Buffer.from(name, 'utf8'), line }, keyName: name, line };
+        isMethod = true;
+        break;
+      } else {
+        break;
+      }
+    }
+    const func = this.parseFunctionBody(line, isMethod);
+    return { type: 'AssignmentStatement', targets: [target], exprs: [func], line };
+  }
+
+  parseLocal() {
+    const line = this.line;
+    this.expectKeyword('local');
+    if (this.testKeyword('function')) {
+      const name = this.checkName();
+      const func = this.parseFunctionBody(line, false);
+      return { type: 'LocalFunctionStatement', name, func, line };
+    }
+    const names = [this.checkName()];
+    while (this.testSymbol(',')) names.push(this.checkName());
+    let exprs = [];
+    if (this.testSymbol('=')) exprs = this.parseExprList();
+    return { type: 'LocalStatement', names, exprs, line };
+  }
+
+  parseExprStatement() {
+    const line = this.line;
+    const first = this.parseSuffixedExpr();
+    if (this.tok.type === 'symbol' && (this.tok.value === '=' || this.tok.value === ',')) {
+      const targets = [first];
+      while (this.testSymbol(',')) targets.push(this.parseSuffixedExpr());
+      this.expectSymbol('=');
+      const exprs = this.parseExprList();
+      for (const t of targets) {
+        if (t.type !== 'Name' && t.type !== 'Index') {
+          this.errorAt('cannot assign to this expression', { line: t.line });
+        }
+      }
+      return { type: 'AssignmentStatement', targets, exprs, line };
+    }
+    if (first.type !== 'Call') {
+      this.errorAt('syntax error: expression statement must be a function call', { line });
+    }
+    return { type: 'CallStatement', expr: first, line };
+  }
+
+  /* ----------------------------- expressions ---------------------------- */
+
+  parseExprList() {
+    const exprs = [this.parseExpr()];
+    while (this.testSymbol(',')) exprs.push(this.parseExpr());
+    return exprs;
+  }
+
+  parseExpr(minPrec) {
+    const prec = minPrec === undefined ? 0 : minPrec;
+    let left;
+    const t = this.tok;
+    if ((t.type === 'keyword' && t.value === 'not') ||
+        (t.type === 'symbol' && (t.value === '-' || t.value === '#'))) {
+      this.pos++;
+      const arg = this.parseExpr(UNARY_PREC);
+      left = { type: 'UnOp', op: t.value, arg, line: t.line };
+    } else {
+      left = this.parseSimpleExpr();
+    }
+    for (;;) {
+      const opTok = this.tok;
+      let op = null;
+      if (opTok.type === 'symbol' && BINOPS[opTok.value]) op = opTok.value;
+      if (opTok.type === 'keyword' && BINOPS[opTok.value]) op = opTok.value;
+      if (!op) break;
+      const info = BINOPS[op];
+      if (info.prec <= prec) break;
+      this.pos++;
+      const right = this.parseExpr(info.right ? info.prec - 1 : info.prec);
+      left = { type: 'BinOp', op, left, right, line: opTok.line };
+    }
+    return left;
+  }
+
+  parseSimpleExpr() {
+    const t = this.tok;
+    switch (t.type) {
+      case 'number':
+        this.pos++;
+        return { type: 'Number', value: t.value, raw: t.raw, line: t.line };
+      case 'string':
+        this.pos++;
+        return { type: 'String', value: t.value, line: t.line };
+      case 'keyword':
+        if (t.value === 'nil') { this.pos++; return { type: 'Nil', line: t.line }; }
+        if (t.value === 'true') { this.pos++; return { type: 'True', line: t.line }; }
+        if (t.value === 'false') { this.pos++; return { type: 'False', line: t.line }; }
+        if (t.value === 'function') {
+          this.pos++;
+          return this.parseFunctionBody(t.line, false);
+        }
+        break;
+      case 'symbol':
+        if (t.value === '...') {
+          this.pos++;
+          return { type: 'Vararg', line: t.line };
+        }
+        if (t.value === '{') return this.parseTable();
+        break;
+      default:
+        break;
+    }
+    return this.parseSuffixedExpr();
+  }
+
+  parsePrimaryExpr() {
+    const t = this.tok;
+    if (t.type === 'name') {
+      this.pos++;
+      return { type: 'Name', name: t.value, line: t.line };
+    }
+    if (t.type === 'symbol' && t.value === '(') {
+      this.pos++;
+      const expr = this.parseExpr();
+      this.expectSymbol(')');
+      return { type: 'Paren', expr, line: t.line };
+    }
+    this.errorAt(`unexpected symbol near '${t.value}'`, t);
+    return null;
+  }
+
+  parseSuffixedExpr() {
+    let expr = this.parsePrimaryExpr();
+    for (;;) {
+      const t = this.tok;
+      if (t.type === 'symbol') {
+        if (t.value === '.') {
+          this.pos++;
+          const name = this.checkName();
+          expr = {
+            type: 'Index',
+            obj: expr,
+            key: { type: 'String', value: Buffer.from(name, 'utf8'), line: t.line },
+            keyName: name,
+            line: t.line,
+          };
+          continue;
+        }
+        if (t.value === '[') {
+          this.pos++;
+          const key = this.parseExpr();
+          this.expectSymbol(']');
+          expr = { type: 'Index', obj: expr, key, line: t.line };
+          continue;
+        }
+        if (t.value === ':') {
+          this.pos++;
+          const name = this.checkName();
+          const args = this.parseArgs();
+          expr = {
+            type: 'Call',
+            func: expr,
+            args,
+            method: Buffer.from(name, 'utf8'),
+            methodName: name,
+            line: t.line,
+          };
+          continue;
+        }
+        if (t.value === '(' || t.value === '{') {
+          const args = this.parseArgs();
+          expr = { type: 'Call', func: expr, args, line: t.line };
+          continue;
+        }
+      }
+      if (t.type === 'string') {
+        const bytes = t.value;
+        this.pos++;
+        expr = { type: 'Call', func: expr, args: [{ type: 'String', value: bytes, line: t.line }], line: t.line };
+        continue;
+      }
+      break;
+    }
+    return expr;
+  }
+
+  parseArgs() {
+    const t = this.tok;
+    if (t.type === 'string') {
+      this.pos++;
+      return [{ type: 'String', value: t.value, line: t.line }];
+    }
+    if (t.type === 'symbol' && t.value === '{') {
+      return [this.parseTable()];
+    }
+    this.expectSymbol('(');
+    let args = [];
+    if (!this.testSymbol(')')) {
+      args = this.parseExprList();
+      this.expectSymbol(')');
+    }
+    return args;
+  }
+
+  parseFunctionBody(line, isMethod) {
+    const params = [];
+    if (isMethod) params.push('self');
+    this.expectSymbol('(');
+    let isVararg = false;
+    if (!this.testSymbol(')')) {
+      for (;;) {
+        const t = this.tok;
+        if (t.type === 'symbol' && t.value === '...') {
+          this.pos++;
+          isVararg = true;
+          break;
+        }
+        if (t.type !== 'name') this.errorAt(`<name> expected near '${t.value}'`, t);
+        params.push(t.value);
+        this.pos++;
+        if (!this.testSymbol(',')) break;
+      }
+      this.expectSymbol(')');
+    }
+    const body = this.parseBlock();
+    this.expectKeyword('end');
+    return { type: 'Function', params, isVararg, body, line };
+  }
+
+  parseTable() {
+    const t = this.tok;
+    const line = t.line;
+    this.expectSymbol('{');
+    const fields = [];
+    while (!(this.tok.type === 'symbol' && this.tok.value === '}')) {
+      if (this.tok.type === 'symbol' && this.tok.value === '[') {
+        this.pos++;
+        const key = this.parseExpr();
+        this.expectSymbol(']');
+        this.expectSymbol('=');
+        const value = this.parseExpr();
+        fields.push({ kind: 'key', key, value, line: this.line });
+      } else if (this.tok.type === 'name' && this.tokens[this.pos + 1]
+        && this.tokens[this.pos + 1].type === 'symbol' && this.tokens[this.pos + 1].value === '=') {
+        const nameTok = this.tok;
+        this.pos += 2;
+        const value = this.parseExpr();
+        fields.push({
+          kind: 'key',
+          key: { type: 'String', value: Buffer.from(nameTok.value, 'utf8'), line: nameTok.line },
+          value,
+          line: nameTok.line,
+        });
+      } else {
+        const value = this.parseExpr();
+        fields.push({ kind: 'pos', value, line: value.line });
+      }
+      if (!this.testSymbol(',') && !this.testSymbol(';')) break;
+    }
+    this.expectSymbol('}');
+    return { type: 'Table', fields, line };
+  }
+}
+
+/**
+ * Parse Lua source.
+ *
+ * @param {string} source Lua 5.1 text
+ * @param {string|object} [options] file name, or `{ filename }`
+ * @returns {object} chunk AST
+ */
+function parse(source, options) {
+  const file = typeof options === 'string'
+    ? options
+    : (options && options.filename) || '<input>';
+  return new Parser(source, file).parseChunk();
+}
+
+module.exports = { parse, Parser, Lexer, KEYWORDS };

@@ -1,0 +1,13 @@
+local s = "Hello, World"
+print(s:len(), s:upper(), s:lower(), s:sub(1, 5), s:sub(-5))
+print(s:find("World"))
+print(s:gsub("o", "0"))
+print(string.format("%d|%s|%5.2f|%q|%x", 42, "txt", 3.14159, 'a"b', 255))
+print(string.byte("A"), string.char(66, 67))
+print(("a,b,c"):match("(%w+),(%w+)"))
+print(table.concat({ "x", "y", "z" }, "-"))
+print(("  pad  "):gsub("^%s+", ""))
+print(string.rep("ab", 3), string.reverse("abc"))
+local n = tonumber("  12.5  ")
+print(n, type(n), tonumber("0x1F"), tostring(12), tostring(nil))
+print(("hello"):find("l", 1, true))

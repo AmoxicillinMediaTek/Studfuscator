@@ -1,0 +1,22 @@
+local co = coroutine.create(function(a, b)
+  print("start", a, b)
+  local c = coroutine.yield(a + b)
+  print("resumed", c)
+  local d, e = coroutine.yield(c * 2)
+  return d + e
+end)
+print(coroutine.status(co))
+print(coroutine.resume(co, 1, 2))
+print(coroutine.resume(co, 10))
+print(coroutine.resume(co, 3, 4))
+print(coroutine.status(co))
+print(coroutine.resume(co))
+local wrap = coroutine.wrap(function(x)
+  for i = 1, x do coroutine.yield(i) end
+  return "done"
+end)
+print(wrap(3), wrap(), wrap(), wrap())
+local ok, err = pcall(function() coroutine.resume(coroutine.create(function() error("inner") end)) end)
+print(ok, type(err))
+local co2 = coroutine.create(function() error("boom", 0) end)
+print(coroutine.resume(co2))
