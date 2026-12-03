@@ -84,6 +84,9 @@ function emitLua(spec, info) {
   L.push(`  local c = 0`);
   L.push(`  for k in ${spec.PAIRS}(${HD}) do c = c + 1 end`);
   L.push(`  if c ~= ${spec.NOPS} then ${spec.FAIL}() end`);
+  if (spec.OPMAP) {
+    L.push(`  for i = 1, #${spec.OPMAP} do if ${HD}[${spec.OPMAP}[i]] == nil or ${HD}[${spec.OPMAP}[i]] ~= ${spec.HDREF}[${spec.OPMAP}[i]] then ${spec.FAIL}() end end`);
+  }
   L.push(`  if #${P} ~= ${spec.NP} then ${spec.FAIL}() end`);
   L.push(`  if ${spec.PROBE}() ~= ${info.probeExpected} then ${spec.FAIL}() end`);
   for (let i = 0; i < 5; i++) {

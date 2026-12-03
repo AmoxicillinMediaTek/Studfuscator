@@ -16,6 +16,9 @@
 const { OPS, OP_NAMES, BIAS, MOD } = require('./bytecode');
 const { NameGen } = require('./utils');
 const integrity = require('./integrity');
+const antiTamper = require('./anti-tamper');
+const luaCrypto = require('./lua-crypto-generator');
+const { hmacSha256 } = require('./hmac');
 const runtimeChecks = require('./runtime-checks');
 
 const STRIDE = 5;
@@ -79,6 +82,27 @@ function generate(bundle, rng, hooks) {
     meta: consts.meta,
   };
 
+  // Authenticate the final serialized program structures after encryption,
+  // randomization, sharding and control-flow flattening have completed.
+  const authVM = {
+    protos: shards.protos.map((sp) => ({
+      chunks: sp.chunkKeys.map((key) => sp.stored.find((c) => c.key === key)),
+      chunkSize: sp.chunkSize, n: sp.n,
+      bt: (sp.bt || []).map(([key, target]) => [key, target + 1]),
+      upvals: sp.upvals, nparams: sp.nparams, isVararg: sp.isVararg,
+    })),
+    blob: sealData.blob, meta: sealData.meta,
+    masks: plan.masks, phys: plan.phys,
+    opcodes: OP_NAMES.map((name) => plan.opnums[name]),
+    fields: fieldKeys.map((name) => F[name]),
+    mainSlot: shards.mainSlot,
+    buildId: rng.bytes(16),
+    dispatchKeys: OP_NAMES.map((name) => plan.opnums[name]),
+  };
+  const buildId = authVM.buildId;
+  const authKey = Buffer.from(rng.bytes(32));
+  const authMac = hmacSha256(authKey, antiTamper.encodeVM(authVM));
+
   const spec = {
     F,
     P: g('P'),
@@ -86,6 +110,8 @@ function generate(bundle, rng, hooks) {
     KM: g('KM'),
     MK: g('MK'),
     HD: g('HD'),
+    HDREF: g('HDREF'),
+    OPMAP: g('OPMAP'),
     SEAL: g('SEAL'),
     PROBE: g('PROBE'),
     FAIL: g('FAIL'),
@@ -364,6 +390,14 @@ function generate(bundle, rng, hooks) {
   L.push(`  local ${g('BL')} = ${luaBytes(consts.blob)}`);
   L.push(`  local ${g('KM')} = ${list(consts.meta.map(num))}`);
   L.push(`  local ${g('MK')} = {${plan.masks.map((m) => `{${num(m.mul)},${num(m.inv)},${num(m.add)}}`).join(',')}}`);
+  const OM = g('OPMAP');
+  const PHYS = g('PHYSMAP');
+  const FM = g('FIELDMAP');
+  const BID = g('BUILDID');
+  L.push(`  local ${OM} = ${list(OP_NAMES.map((name) => num(plan.opnums[name])))}`);
+  L.push(`  local ${PHYS} = ${list(plan.phys.map(num))}`);
+  L.push(`  local ${FM} = ${list(fieldKeys.map((name) => num(F[name])))}`);
+  L.push(`  local ${BID} = ${list(buildId.map(num))}`);
 
   // decoy constants: never used, they only blur the data section
   const d1 = g('decoy.1');
@@ -372,7 +406,7 @@ function generate(bundle, rng, hooks) {
   L.push(`  if ${d1} > ${d2} then ${d1} = ${d1} - ${d2} end`);
 
   L.push(`  local ${PROTOS} = {${protoRecords.join(',')}}`);
-  L.push(`  local ${g('HD')} = {}`);
+  L.push(`  local ${g('HD')}, ${g('HDREF')} = {}, {}`);
   L.push('');
   L.push('  -- integrity seal');
   L.push(seal.lua.split('\n').map((s) => '  ' + s).join('\n'));
@@ -384,6 +418,15 @@ function generate(bundle, rng, hooks) {
   L.push(`  local ${g('CACHE')} = {}`);
   L.push(`  local ${g('VOID')} = { n = 0 }`);
   L.push(`  local function ${PK}(...) return { n = ${g('select')}('#', ...), ... } end`);
+  L.push('');
+  L.push('  -- pure Lua 5.1 SHA-256 and HMAC-SHA-256');
+  L.push(luaCrypto.generateLuaCrypto('AT').split('\n').map((s) => '  ' + s).join('\n'));
+  L.push('');
+  L.push('  -- authenticate serialized VM tables before constructing the dispatcher');
+  L.push(luaCrypto.generateVMVerifier({
+    P: PROTOS, BL: g('BL'), KM: g('KM'), MK: g('MK'), OM, PH: PHYS, FM, BID,
+    HD: g('HD'), F, mainSlot: num(shards.mainSlot), FAIL: g('FAIL'),
+  }, authKey.toString('hex'), authMac.toString('hex')).split('\n').map((s) => '  ' + s).join('\n'));
 
   L.push('');
   L.push(`  local function ${KX}(${g('kn')})`);
@@ -440,6 +483,7 @@ function generate(bundle, rng, hooks) {
     for (const lineText of body(dec)) L.push('    ' + lineText);
     L.push('  end');
   }
+  L.push(`  for i = 1, #${OM} do ${g('HDREF')}[${OM}[i]] = ${g('HD')}[${OM}[i]] end`);
 
   L.push('');
   L.push('  -- closure construction');

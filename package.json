@@ -7,7 +7,8 @@
     "studfuscator": "cli.js"
   },
   "scripts": {
-    "test": "node test/run-tests.js && node test/run-sample-tests.js && node test/run-luau-tests.js",
+    "test": "node test/run-tests.js && node test/run-sample-tests.js && node test/run-luau-tests.js && node test/anti-tamper.test.js && node test/run-lua-hmac.js",
+    "test:crypto": "node test/anti-tamper.test.js && node test/run-lua-hmac.js",
     "test:corpus": "node test/run-tests.js",
     "test:sample": "node test/run-sample-tests.js",
     "test:luau": "node test/run-luau-tests.js",

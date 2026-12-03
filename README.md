@@ -311,9 +311,11 @@ lowered, runtime globals) for Luau input and `null` for Lua.
    with per-entry keys and random padding. Metadata (type, length, key) is
    hidden behind its own affine map. Values are decrypted lazily on first use and
    cached, so hot constants cost one table lookup.
-5. **Integrity seal** — a polynomial seal over the encoded instruction words,
-   the cipher stream and the metadata is recomputed at load time. Any byte edit
-   to a shard word, key or constant breaks the seal.
+5. **HMAC authentication** — a generated, dependency-free Lua 5.1 SHA-256 and
+   HMAC-SHA-256 verifier serializes the final instruction shards, constant
+   cipher, masks, opcode map, VM fields and dispatch keys, then verifies them
+   before dispatcher construction. The polynomial seal remains as an
+   additional runtime check.
 6. **Runtime checks** — dispatch-table validation, affine-mask validation, a
    redundant independent decode probe, audit throttling over virtual calls, and
    a call-depth guard.
@@ -323,6 +325,21 @@ lowered, runtime globals) for Luau input and `null` for Lua.
 8. **Fresh randomization per build** — generated identifiers, opcode ids, slot
    order, mask constants, shard keys and sizes, block order, constant layout,
    cipher keystream and error text all differ between builds.
+
+### HMAC key limitation
+
+Offline output embeds the HMAC key and expected MAC so the standalone Lua 5.1
+program can verify itself without Node.js or an external module. This detects
+accidental corruption and limited edits, but the key can be extracted from the
+generated source. It does not provide strong authenticity against an attacker
+who can inspect and rewrite that source. Genuine authenticity requires an
+external trusted verifier or a server-held key; the current CLI has no online
+verification service. A host can inject a trusted
+`STUDFUSCATOR_VERIFY_HMAC(buildIdBytes, payloadBytes, macBytes)` function before
+loading the chunk. The generated VM calls it after local HMAC verification and
+rejects unless it returns `true`; the host function can check a server-held
+manifest or contact a trusted service. With no hook present, offline embedded
+key verification remains active.
 
 ## Macros
 
@@ -531,6 +548,9 @@ src/instruction-sharding.js  shard planning, cutting, keying, prototype permutat
 src/control-flow.js          basic blocks and control-flow flattening
 src/constant-encryption.js   constant pool encryption and metadata hiding
 src/integrity.js             polynomial seal over code, cipher and metadata
+src/hmac.js                  Node-side HMAC-SHA-256 generation and verification
+src/anti-tamper.js            deterministic VM payload encoding and MAC metadata
+src/lua-crypto-generator.js  pure Lua 5.1 SHA-256/HMAC implementation generator
 src/runtime-checks.js        dispatch/mask validation, probe, depth guard
 src/macro-processor.js       AST expansion of the six STUD* macros
 src/vm-generator.js          emits the virtual machine and loader
@@ -538,6 +558,8 @@ src/utils.js                 deterministic RNG, name generator, helpers
 test/run-tests.js            corpus parity test harness
 test/run-sample-tests.js     sample.lua acceptance workflow
 test/run-luau-tests.js       sample.luau / detection / transpiler workflow
+test/anti-tamper.test.js      Node HMAC vectors and tamper checks
+test/run-lua-hmac.js          generated Lua HMAC vectors and VM-table tamper checks
 test/cases/*.lua             31 reference programs
 LICENSE                      MIT licence text
 ```
