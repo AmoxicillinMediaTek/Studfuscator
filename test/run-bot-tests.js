@@ -217,6 +217,7 @@ function checkHelpers() {
     return parsed.kind !== kind || (body && parsed.body !== body);
   });
   report('command parsing', bad.length === 0, bad.map(([input]) => JSON.stringify(input)).join(', '));
+  report('help embed omits the help command row', !core.helpEmbed().description.includes('.l help'));
 
   report('code fence stripping',
     core.stripFence('```lua\nprint(1)\n```') === 'print(1)'

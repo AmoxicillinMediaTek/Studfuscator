@@ -57,7 +57,6 @@ const HELP_TEXT = [
   '',
   '.l <code>    Obfuscate direct Lua/Luau text',
   '.l           Obfuscate an attached file',
-  '.l help      Display this help message',
   '',
   'Supported files:',
   '.lua',

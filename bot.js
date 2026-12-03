@@ -211,7 +211,7 @@ async function start(options) {
     return null;
   }
 
-  const token = (opts.token || process.env.DISCORD_TOKEN || '').trim();
+  const token = (opts.token !== undefined ? opts.token : process.env.DISCORD_TOKEN || '').trim();
   if (!token) {
     logger('error', 'DISCORD_TOKEN is not set');
     logger('info', 'set DISCORD_TOKEN in .env (the template is .env.example)');
