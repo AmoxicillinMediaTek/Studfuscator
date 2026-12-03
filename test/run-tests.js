@@ -23,7 +23,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const { obfuscate } = require('../studfuscator.js');
+const { obfuscate } = require('../cli.js');
 
 const CASES_DIR = path.join(__dirname, 'cases');
 const SEEDS = [1, 7, 20240101, 0xdeadbeef % 0xffffffff];
@@ -44,16 +44,16 @@ function findInterpreter() {
  * the observable behaviour of the expansions in `src/macro-processor.js`.
  */
 const MACRO_PRELUDE = [
-  'NUCNUMBERS=function(x) return x end',
-  'NUCSTRING=function(s) return s end',
-  'NUCFUNCTIONS=function(f) return f end',
-  'NUCVARIABLES=function(a,b) if b~=nil then return b end return a end',
-  'NUCTABLES=function(t) return t end',
-  'NUCCONTROLFLOW=function(c,a,b) if a~=nil or b~=nil then if c then return a else return b end end ' +
+  'STUDNUMBERS=function(x) return x end',
+  'STUDSTRING=function(s) return s end',
+  'STUDFUNCTIONS=function(f) return f end',
+  'STUDVARIABLES=function(a,b) if b~=nil then return b end return a end',
+  'STUDTABLES=function(t) return t end',
+  'STUDCONTROLFLOW=function(c,a,b) if a~=nil or b~=nil then if c then return a else return b end end ' +
     'if c then return 1 else return 0 end end',
 ].join(' ');
 
-const MACRO_USE = /\bNUC(?:NUMBERS|STRING|FUNCTIONS|VARIABLES|TABLES|CONTROLFLOW)\s*\(/;
+const MACRO_USE = /\bSTUD(?:NUMBERS|STRING|FUNCTIONS|VARIABLES|TABLES|CONTROLFLOW)\s*\(/;
 
 function run(interpreter, file, prelude) {
   const args = prelude ? ['-e', prelude, file] : [file];

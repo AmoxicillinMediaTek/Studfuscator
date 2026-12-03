@@ -28,7 +28,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const { obfuscate, OUTPUT_NAME } = require('../studfuscator.js');
+const { obfuscate, OUTPUT_NAME } = require('../cli.js');
 
 const ROOT = path.join(__dirname, '..');
 const SAMPLE = path.join(ROOT, 'sample.lua');
@@ -41,12 +41,12 @@ const INTERPRETERS = ['lua5.1', 'lua5', 'lua', 'luajit'];
  * of the sample produces the same values as the obfuscated builds.
  */
 const MACRO_PRELUDE = [
-  'NUCNUMBERS=function(x) return x end',
-  'NUCSTRING=function(s) return s end',
-  'NUCFUNCTIONS=function(f) return f end',
-  'NUCVARIABLES=function(a,b) if b~=nil then return b end return a end',
-  'NUCTABLES=function(t) return t end',
-  'NUCCONTROLFLOW=function(c,a,b) if a~=nil or b~=nil then if c then return a else return b end end ' +
+  'STUDNUMBERS=function(x) return x end',
+  'STUDSTRING=function(s) return s end',
+  'STUDFUNCTIONS=function(f) return f end',
+  'STUDVARIABLES=function(a,b) if b~=nil then return b end return a end',
+  'STUDTABLES=function(t) return t end',
+  'STUDCONTROLFLOW=function(c,a,b) if a~=nil or b~=nil then if c then return a else return b end end ' +
     'if c then return 1 else return 0 end end',
 ].join(' ');
 
@@ -195,7 +195,7 @@ function main() {
 
   const cliOut = path.join(ROOT, OUTPUT_NAME);
   const cliBefore = fs.existsSync(cliOut) ? fs.readFileSync(cliOut) : null;
-  const cli = spawnSync(process.execPath, [path.join(ROOT, 'studfuscator.js'), SAMPLE], {
+  const cli = spawnSync(process.execPath, [path.join(ROOT, 'cli.js'), SAMPLE], {
     cwd: ROOT,
     encoding: 'utf8',
     timeout: 300000,

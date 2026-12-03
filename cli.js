@@ -4,7 +4,7 @@
 /**
  * Studfuscator - Lua source protector.
  *
- *   node studfuscator.js sample.lua
+ *   node cli.js sample.lua
  *
  * Reads a Lua 5.1 or Luau source file, minifies it syntactically, compiles it
  * to a custom register bytecode, applies every protection pass and writes the
@@ -187,7 +187,7 @@ function obfuscate(source, options) {
   };
 }
 
-/** CLI entry point: `node studfuscator.js sample.lua`. */
+/** CLI entry point: `node cli.js sample.lua`. */
 function main(argv) {
   const out = process.stdout;
   const args = argv.slice(2);
@@ -196,7 +196,7 @@ function main(argv) {
   out.write('                 STUDfuscator\n\n\n');
 
   if (args.length < 1) {
-    out.write('[!] Usage: node studfuscator.js <input.lua>\n');
+    out.write('[!] Usage: node cli.js <input.lua>\n');
     process.exitCode = 1;
     return;
   }

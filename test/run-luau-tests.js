@@ -29,7 +29,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const { obfuscate, OUTPUT_NAME } = require('../studfuscator.js');
+const { obfuscate, OUTPUT_NAME } = require('../cli.js');
 const { detect } = require('../src/language-detector');
 const { Transpiler } = require('../src/luau-transpiler');
 const { parse } = require('../src/parser');
@@ -411,7 +411,7 @@ function checkCli(interpreter, reference) {
 
   const out = path.join(ROOT, OUTPUT_NAME);
   // invoked exactly the way the CLI is documented: a relative input path
-  const cli = spawnSync(process.execPath, [path.join(ROOT, 'studfuscator.js'), path.basename(SAMPLE)], {
+  const cli = spawnSync(process.execPath, [path.join(ROOT, 'cli.js'), path.basename(SAMPLE)], {
     cwd: ROOT,
     encoding: 'utf8',
     timeout: 300000,

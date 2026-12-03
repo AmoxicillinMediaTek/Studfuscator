@@ -11,31 +11,31 @@
  *
  * Supported macros
  * ----------------
- * NUCNUMBERS(value)        Rebuilds a number through redundant, exact
+ * STUDNUMBERS(value)        Rebuilds a number through redundant, exact
  *                          arithmetic guarded by opaque predicates.
- * NUCSTRING("literal")     Splits a string into scrambled fragments, stores
+ * STUDSTRING("literal")     Splits a string into scrambled fragments, stores
  *                          them in a table and reassembles them at runtime.
- * NUCFUNCTIONS(fn)         Routes a function value through a table slot
+ * STUDFUNCTIONS(fn)         Routes a function value through a table slot
  *                          (created, read, then wiped) before use.
- * NUCVARIABLES(x)          Reads a variable through a closure indirection.
- * NUCVARIABLES(x, value)   Writes a variable through a closure indirection.
- * NUCTABLES({...})         Builds a table behind a closure with a decoy field
+ * STUDVARIABLES(x)          Reads a variable through a closure indirection.
+ * STUDVARIABLES(x, value)   Writes a variable through a closure indirection.
+ * STUDTABLES({...})         Builds a table behind a closure with a decoy field
  *                          that is removed before the table is returned.
- * NUCCONTROLFLOW(c, a, b)  Lazily selects a or b through a flattened state
+ * STUDCONTROLFLOW(c, a, b)  Lazily selects a or b through a flattened state
  *                          machine with randomised state identifiers.
- * NUCCONTROLFLOW(c)        Normalises the truthiness of c through the same
+ * STUDCONTROLFLOW(c)        Normalises the truthiness of c through the same
  *                          state machine.
  */
 
 const { StudError } = require('./utils');
 
 const MACRO_NAMES = new Set([
-  'NUCNUMBERS',
-  'NUCSTRING',
-  'NUCFUNCTIONS',
-  'NUCVARIABLES',
-  'NUCTABLES',
-  'NUCCONTROLFLOW',
+  'STUDNUMBERS',
+  'STUDSTRING',
+  'STUDFUNCTIONS',
+  'STUDVARIABLES',
+  'STUDTABLES',
+  'STUDCONTROLFLOW',
 ]);
 
 /* -------------------------------------------------------------------------- */
@@ -220,12 +220,12 @@ class MacroProcessor {
   expand(node) {
     const name = node.func.name;
     switch (name) {
-      case 'NUCNUMBERS': return this.expandNumbers(node);
-      case 'NUCSTRING': return this.expandString(node);
-      case 'NUCFUNCTIONS': return this.expandFunctions(node);
-      case 'NUCVARIABLES': return this.expandVariables(node);
-      case 'NUCTABLES': return this.expandTables(node);
-      case 'NUCCONTROLFLOW': return this.expandControlFlow(node);
+      case 'STUDNUMBERS': return this.expandNumbers(node);
+      case 'STUDSTRING': return this.expandString(node);
+      case 'STUDFUNCTIONS': return this.expandFunctions(node);
+      case 'STUDVARIABLES': return this.expandVariables(node);
+      case 'STUDTABLES': return this.expandTables(node);
+      case 'STUDCONTROLFLOW': return this.expandControlFlow(node);
       default: return node;
     }
   }
@@ -236,10 +236,10 @@ class MacroProcessor {
     return A.call(A.paren(fn, line(node)), args, line(node));
   }
 
-  /** NUCNUMBERS(expr): exact, redundant numeric reconstruction. */
+  /** STUDNUMBERS(expr): exact, redundant numeric reconstruction. */
   expandNumbers(node) {
-    if (node.args.length !== 1) this.error('NUCNUMBERS expects exactly 1 argument', node);
-    this.bump('NUCNUMBERS');
+    if (node.args.length !== 1) this.error('STUDNUMBERS expects exactly 1 argument', node);
+    this.bump('STUDNUMBERS');
     const arg = node.args[0];
     const rng = this.rng;
 
@@ -296,13 +296,13 @@ class MacroProcessor {
     return this.iife([], body, [], node);
   }
 
-  /** NUCSTRING("literal"): fragments stored scrambled and reassembled. */
+  /** STUDSTRING("literal"): fragments stored scrambled and reassembled. */
   expandString(node) {
-    if (node.args.length !== 1) this.error('NUCSTRING expects exactly 1 argument', node);
-    this.bump('NUCSTRING');
+    if (node.args.length !== 1) this.error('STUDSTRING expects exactly 1 argument', node);
+    this.bump('STUDSTRING');
     const arg = node.args[0];
     if (arg.type !== 'String') {
-      this.error('NUCSTRING expects a string literal', node);
+      this.error('STUDSTRING expects a string literal', node);
     }
     const bytes = arg.value;
     if (bytes.length === 0) return A.str(Buffer.alloc(0), line(node));
@@ -340,10 +340,10 @@ class MacroProcessor {
     return this.iife([], body, [], node);
   }
 
-  /** NUCFUNCTIONS(expr): function value routed through a wiped table slot. */
+  /** STUDFUNCTIONS(expr): function value routed through a wiped table slot. */
   expandFunctions(node) {
-    if (node.args.length !== 1) this.error('NUCFUNCTIONS expects exactly 1 argument', node);
-    this.bump('NUCFUNCTIONS');
+    if (node.args.length !== 1) this.error('STUDFUNCTIONS expects exactly 1 argument', node);
+    this.bump('STUDFUNCTIONS');
     const v = this.fresh('f');
     const r = this.fresh('f');
     const slot = A.num(this.rng.int(1, 6));
@@ -356,18 +356,18 @@ class MacroProcessor {
     return this.iife([], body, [], node);
   }
 
-  /** NUCVARIABLES(x[, value]): read/write through a closure indirection. */
+  /** STUDVARIABLES(x[, value]): read/write through a closure indirection. */
   expandVariables(node) {
     if (node.args.length === 1) {
-      this.bump('NUCVARIABLES');
+      this.bump('STUDVARIABLES');
       const body = [A.ret([node.args[0]], line(node))];
       return this.iife([], body, [], node);
     }
     if (node.args.length === 2) {
-      this.bump('NUCVARIABLES');
+      this.bump('STUDVARIABLES');
       const target = node.args[0];
       if (target.type !== 'Name' && target.type !== 'Index') {
-        this.error('NUCVARIABLES: first argument of the write form must be an assignable expression', node);
+        this.error('STUDVARIABLES: first argument of the write form must be an assignable expression', node);
       }
       const p = this.fresh('v');
       const body = [
@@ -376,16 +376,16 @@ class MacroProcessor {
       ];
       return this.iife([p], body, [node.args[1]], node);
     }
-    this.error('NUCVARIABLES expects 1 or 2 arguments', node);
+    this.error('STUDVARIABLES expects 1 or 2 arguments', node);
     return node;
   }
 
-  /** NUCTABLES({...}): table built behind a closure with a decoy field. */
+  /** STUDTABLES({...}): table built behind a closure with a decoy field. */
   expandTables(node) {
-    if (node.args.length !== 1) this.error('NUCTABLES expects exactly 1 argument', node);
-    this.bump('NUCTABLES');
+    if (node.args.length !== 1) this.error('STUDTABLES expects exactly 1 argument', node);
+    this.bump('STUDTABLES');
     const arg = node.args[0];
-    if (arg.type !== 'Table') this.error('NUCTABLES expects a table constructor', node);
+    if (arg.type !== 'Table') this.error('STUDTABLES expects a table constructor', node);
     const t = this.fresh('t');
     const decoyKey = A.str(Buffer.from(`_${this.rng.int(1e6, 9e6)}_${this.rng.int(1e6, 9e6)}`, 'utf8'));
     const fields = arg.fields.concat([
@@ -399,12 +399,12 @@ class MacroProcessor {
     return this.iife([], body, [], node);
   }
 
-  /** NUCCONTROLFLOW: flattened state-machine evaluation. */
+  /** STUDCONTROLFLOW: flattened state-machine evaluation. */
   expandControlFlow(node) {
     if (node.args.length !== 1 && node.args.length !== 3) {
-      this.error('NUCCONTROLFLOW expects 1 or 3 arguments', node);
+      this.error('STUDCONTROLFLOW expects 1 or 3 arguments', node);
     }
-    this.bump('NUCCONTROLFLOW');
+    this.bump('STUDCONTROLFLOW');
     const rng = this.rng;
     const st = this.fresh('c');
     const res = this.fresh('c');

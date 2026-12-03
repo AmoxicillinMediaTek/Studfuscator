@@ -6,7 +6,7 @@
   virtual machine: locals, globals, every literal type, all operators, every
   loop and branch form, closures, recursion, varargs, multiple returns,
   metatables and metamethods, coroutines, error handling, the string and math
-  libraries, deep expressions, large constant pools and all six NUC* macros.
+  libraries, deep expressions, large constant pools and all six STUD* macros.
 
   The output is fully deterministic so `lua5.1 sample.lua` and
   `lua5.1 obfuscated.lua` can be compared line by line.
@@ -975,18 +975,18 @@ eq('deep varargs', select('#', (function(...) return ... end)(1, 2, 3)), 3)
 -- 24. custom macros
 section('macros')
 
-eq('NUCNUMBERS', NUCNUMBERS(41) + 1, 42)
-eq('NUCSTRING', NUCSTRING('text'), 'text')
-eq('NUCFUNCTIONS', NUCFUNCTIONS(function(v) return v * 2 end)(21), 42)
+eq('STUDNUMBERS', STUDNUMBERS(41) + 1, 42)
+eq('STUDSTRING', STUDSTRING('text'), 'text')
+eq('STUDFUNCTIONS', STUDFUNCTIONS(function(v) return v * 2 end)(21), 42)
 local macro_var = 'anon'
-eq('NUCVARIABLES write form', NUCVARIABLES(macro_var, 'named'), 'named')
+eq('STUDVARIABLES write form', STUDVARIABLES(macro_var, 'named'), 'named')
 local macro_read = 'plain'
-eq('NUCVARIABLES read form', NUCVARIABLES(macro_read), 'plain')
-eq('NUCTABLES', #NUCTABLES({1, 2, 3}), 3)
-eq('NUCCONTROLFLOW true', NUCCONTROLFLOW(true, 'yes', 'no'), 'yes')
-eq('NUCCONTROLFLOW false', NUCCONTROLFLOW(false, 'yes', 'no'), 'no')
-eq('NUCCONTROLFLOW numeric', NUCCONTROLFLOW(false), 0)
-eq('macro nesting', NUCNUMBERS(1 + NUCNUMBERS(2) + 3), 6)
+eq('STUDVARIABLES read form', STUDVARIABLES(macro_read), 'plain')
+eq('STUDTABLES', #STUDTABLES({1, 2, 3}), 3)
+eq('STUDCONTROLFLOW true', STUDCONTROLFLOW(true, 'yes', 'no'), 'yes')
+eq('STUDCONTROLFLOW false', STUDCONTROLFLOW(false, 'yes', 'no'), 'no')
+eq('STUDCONTROLFLOW numeric', STUDCONTROLFLOW(false), 0)
+eq('macro nesting', STUDNUMBERS(1 + STUDNUMBERS(2) + 3), 6)
 
 -- 25. summary
 section('summary')

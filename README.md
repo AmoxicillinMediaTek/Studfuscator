@@ -1,5 +1,13 @@
 # Studfuscator
 
+```
+  ____    _____   _   _   ____    _____   _   _    ____     ____      _      _____    ___    ____
+ / ___|  |_   _| | | | | |  _ \  |  ___| | | | |  / ___|   / ___|    / \    |_   _|  / _ \  |  _ \
+ \___ \    | |   | | | | | | | | | |_    | | | |  \___ \  | |       / _ \     | |   | | | | | |_) |
+  ___) |   | |   | |_| | | |_| | |  _|   | |_| |   ___) | | |___   / ___ \    | |   | |_| | |  _ <
+ |____/    |_|    \___/  |____/  |_|      \___/   |____/   \____| /_/   \_\   |_|    \___/  |_| \_\
+```
+
 Lua source protector for **Lua 5.1**. It parses a `.lua` file, compiles it to a
 custom register bytecode, and emits a **self-contained Lua program containing a
 generated virtual machine** that executes that bytecode. No original source
@@ -32,11 +40,12 @@ This is a real compiler + VM, not a string wrapper:
 ## Usage
 
 ```
-node studfuscator.js sample.lua
-node studfuscator.js sample.luau
+node cli.js sample.lua
+node cli.js sample.luau
 ```
 
-There is exactly one command. No flags, no config file, no prompts, no optional
+There is exactly one command, and its entry point is `cli.js` (the `studfuscator`
+npm bin points at the same file). No flags, no config file, no prompts, no optional
 arguments, and no output directory: every protection layer always runs and the
 result is always written to `obfuscated.lua` in the project root, overwriting it
 on success. The input file is never modified, and the protected program is
@@ -210,7 +219,7 @@ changed. Only newlines that are part of a long string can survive.
 The CLI is a thin wrapper over one function:
 
 ```js
-const { obfuscate } = require('./studfuscator.js');
+const { obfuscate } = require('./cli.js');
 
 const { lua, stats, minified } = obfuscate(source, { name: 'input.lua', seed: 1234 });
 // lua      -> the protected program, one line (write it as latin1)
@@ -220,7 +229,7 @@ const { lua, stats, minified } = obfuscate(source, { name: 'input.lua', seed: 12
 //               packed: { before, after, fallback },
 //               luau: { features, lowered, runtime } | null }
 
-const { compactOutput } = require('./studfuscator.js');
+const { compactOutput } = require('./cli.js');
 compactOutput(lua); // { lua, before, after, lines, fallback } - fold any Lua source
 ```
 
@@ -229,7 +238,7 @@ build every time. `name` is only used in diagnostics.
 
 ## Pipeline
 
-`obfuscate(source, {name, seed})` in `studfuscator.js` runs these passes in
+`obfuscate(source, {name, seed})` in `cli.js` runs these passes in
 order, and CLI output mirrors the same steps:
 
 | step | module | what happens |
@@ -239,7 +248,7 @@ order, and CLI output mirrors the same steps:
 | 2′ | `src/luau-parser.js` | (Luau) the same parser with the Luau grammar layered on it; types are validated and dropped |
 | 3 | `src/luau-transpiler.js` + `src/lua51-generator.js` | (Luau) lower runtime constructs to Lua 5.1 and emit source, verified by re-parsing |
 | 4 | `src/minifier.js` | token-based minification, verified by re-lexing and re-parsing before it is accepted |
-| 5 | `src/macro-processor.js` | expands the six `NUC*` macros as AST rewrites |
+| 5 | `src/macro-processor.js` | expands the six `STUD*` macros as AST rewrites |
 | 6 | `src/compiler.js` | AST → register bytecode prototypes (closures, upvalues, multi-value calls) |
 | 7 | `src/constant-encryption.js` | constant pool reordering, encryption, hidden metadata |
 | 8 | `src/instruction-randomizer.js` | code padding with real instructions, operand range validation |
@@ -322,16 +331,16 @@ rewrites; they are not runtime library calls and leave no trace in the output.
 
 | macro | form | expansion |
 | --- | --- | --- |
-| `NUCNUMBERS` | `NUCNUMBERS(expr)` | number literals become exact arithmetic reconstructions; runtime values pass through an identity chain (`x * 4 / 4 * 2 / 2`) so the value is unchanged |
-| `NUCSTRING` | `NUCSTRING("...")` | the literal is split into fragments and rebuilt with concatenation |
-| `NUCFUNCTIONS` | `NUCFUNCTIONS(function ...)` | the function expression is wrapped in an immediately invoked identity call |
-| `NUCVARIABLES` | `NUCVARIABLES(v)` / `NUCVARIABLES(v, new)` | read form evaluates `v` through a helper; write form evaluates to `new`, so `v = NUCVARIABLES(v, new)` assigns |
-| `NUCTABLES` | `NUCTABLES({...})` | the table constructor is routed through a helper call, with decoy reads removed |
-| `NUCCONTROLFLOW` | `NUCCONTROLFLOW(c)` / `NUCCONTROLFLOW(c, a, b)` | a select-style wrapper that returns `1`/`0`, or `a`/`b`, depending on `c` |
+| `STUDNUMBERS` | `STUDNUMBERS(expr)` | number literals become exact arithmetic reconstructions; runtime values pass through an identity chain (`x * 4 / 4 * 2 / 2`) so the value is unchanged |
+| `STUDSTRING` | `STUDSTRING("...")` | the literal is split into fragments and rebuilt with concatenation |
+| `STUDFUNCTIONS` | `STUDFUNCTIONS(function ...)` | the function expression is wrapped in an immediately invoked identity call |
+| `STUDVARIABLES` | `STUDVARIABLES(v)` / `STUDVARIABLES(v, new)` | read form evaluates `v` through a helper; write form evaluates to `new`, so `v = STUDVARIABLES(v, new)` assigns |
+| `STUDTABLES` | `STUDTABLES({...})` | the table constructor is routed through a helper call, with decoy reads removed |
+| `STUDCONTROLFLOW` | `STUDCONTROLFLOW(c)` / `STUDCONTROLFLOW(c, a, b)` | a select-style wrapper that returns `1`/`0`, or `a`/`b`, depending on `c` |
 
 Macros compose with each other and with all normal Lua constructs; a macro name
 is treated as a normal identifier when it is not called, and user variables that
-merely start with `NUC` are untouched.
+merely start with `STUD` are untouched.
 
 ## Language support
 
@@ -421,7 +430,7 @@ upvalues, varargs and multiple returns, tables and the table library,
 metatables and metamethods, string escapes and long strings, the string library,
 coroutines, `pcall`/`xpcall`/`error`, logical operators and comparisons, math
 edge cases including `inf`/`nan`, large constant collections, deeply nested
-expressions, and the `NUC*` macros). It prints one line per area plus a final
+expressions, and the `STUD*` macros). It prints one line per area plus a final
 deterministic summary (`sections`, `checks`, `failures`, `fingerprint`) and
 exits non-zero if any of its own 300+ checks fail.
 
@@ -465,7 +474,7 @@ the file name:
    table type typo, an unfinished string, plain Lua syntax errors and `goto`
    must each raise a located message, and a failed build must leave
    `obfuscated.lua` untouched.
-6. **CLI.** `node studfuscator.js sample.luau` must log detection, the Luau
+6. **CLI.** `node cli.js sample.luau` must log detection, the Luau
    features, parsing, transpilation and the lowered constructs in that order
    before the unchanged protection steps, warn about the runtime APIs, print the
    absolute `[SUCCESS] Output:` path, and the file it wrote must behave like the
@@ -504,7 +513,7 @@ about half a second.
 ## Layout
 
 ```
-studfuscator.js              CLI + pipeline orchestration
+cli.js                       CLI + pipeline orchestration
 package.json                 npm test / npm run build, no dependencies
 sample.lua                   self-checking acceptance program (25 feature areas)
 sample.luau                  the same idea for Luau (14 areas, 100+ checks)
@@ -523,7 +532,7 @@ src/control-flow.js          basic blocks and control-flow flattening
 src/constant-encryption.js   constant pool encryption and metadata hiding
 src/integrity.js             polynomial seal over code, cipher and metadata
 src/runtime-checks.js        dispatch/mask validation, probe, depth guard
-src/macro-processor.js       AST expansion of the six NUC* macros
+src/macro-processor.js       AST expansion of the six STUD* macros
 src/vm-generator.js          emits the virtual machine and loader
 src/utils.js                 deterministic RNG, name generator, helpers
 test/run-tests.js            corpus parity test harness
