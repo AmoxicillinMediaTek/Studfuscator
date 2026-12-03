@@ -31,7 +31,8 @@ This is a real compiler + VM, not a string wrapper:
 
 ## Requirements
 
-* Node.js 16 or newer (build time only, no dependencies).
+* Node.js 16 or newer. The CLI needs no dependencies; the Discord bot needs
+  `discord.js` and `dotenv` (`npm install`).
 * Lua **5.1** to run the protected output (tested with PUC-Rio Lua 5.1.5).
 * Source in **Lua 5.1** or **Luau**; a Luau program is translated to Lua 5.1,
   so it runs on the same 5.1 interpreter as long as it does not need Luau-only
@@ -236,6 +237,97 @@ compactOutput(lua); // { lua, before, after, lines, fallback } - fold any Lua so
 `seed` fixes the randomization for reproducible builds; omit it for a fresh
 build every time. `name` is only used in diagnostics.
 
+`src/api.js` exposes the same pipeline behind an async, validated entry point
+(the Discord bot uses it) - see [Programmatic use](#programmatic-use).
+
+## Discord bot
+
+`bot.js` exposes the same engine as a Discord bot: send `.l <code>`, or attach
+a `.lua` / `.luau` / `.txt` file and send `.l`, and the reply carries
+`obfuscated.lua` as an attachment. It is not a second obfuscator - the bot
+calls `src/api.js`, which calls the pipeline `cli.js` uses.
+
+### Setup
+
+1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications),
+   add a **Bot** user and copy the token.
+2. On the **Bot** page enable **Message Content Intent**. Without it the bot
+   never sees the code that is sent to it.
+3. Install and configure:
+
+```bash
+npm install
+cp .env.example .env     # then edit .env and set DISCORD_TOKEN=...
+npm run bot
+```
+
+Invite the bot with the `bot` scope and the *Send Messages* and *Attach Files*
+permissions (the minimal permission integer is `52224`), then start it with
+`npm run bot`. `npm start` keeps running the CLI through the `studfuscator.js`
+alias, so both entry points share one implementation.
+
+### Commands
+
+| message | what happens |
+| --- | --- |
+| `.l print("hi")` | obfuscates the inline code |
+| `.l` plus an attached `.lua`, `.luau` or `.txt` | obfuscates the file |
+| `.l help` | posts the command summary |
+| `.l` with a Markdown fenced block | the fence and its `lua`/`luau` info string are stripped |
+
+Lua 5.1 and Luau are both accepted. The language is detected from the source
+text itself, exactly as in the CLI, and reported in the reply.
+
+### Limits
+
+| limit | value |
+| --- | --- |
+| attachment size | 5 MB |
+| inline code size | 100 KB |
+| file types | `.lua`, `.luau`, `.txt` |
+| cooldown | one job per user every 10 s |
+| concurrency | 2 builds at a time, 16 queued |
+| job timeout | 120 s |
+
+Every request gets its own `mkdtemp` directory which is always removed again,
+attachment URLs must be Discord CDN URLs, downloads are size-capped and
+aborted on a timer, and file names are sanitised - an upload called
+`../../etc/passwd.lua` is written as `passwd.lua` inside the job directory. The
+bot token is never logged or echoed, and builds run on worker threads so one
+long job cannot stall the gateway heartbeat.
+
+### Architecture
+
+```
+message  ->  bot.js                 discord.js client, intents, adapters, shutdown
+             src/bot-core.js        command parsing, validation, embeds, cooldown, temp dirs
+             src/api.js             obfuscate(source) -> { code, language, stats, steps }
+             src/obfuscate-worker.js runs one build on a worker thread
+             cli.js                 the pipeline itself (unchanged)
+```
+
+`src/bot-core.js` holds everything that does not need a Discord connection, so
+the whole request path is testable without a token or a network: `npm run
+test:bot` drives it with stub adapters and fake CDN responses.
+
+### Programmatic use
+
+```js
+const { obfuscate, obfuscateInWorker, Obfuscator } = require('./src/api.js');
+
+const { code, language, stats, steps } = await obfuscate(source, { name: 'input.lua' });
+await obfuscateInWorker(source);              // same build, off the event loop
+
+const pool = new Obfuscator({ concurrency: 2, maxQueue: 16 });
+const result = await pool.run(source);       // ERR_QUEUE_FULL when the queue is full
+await pool.close();
+```
+
+`api.js` rejects empty input (`ERR_EMPTY_SOURCE`), input of the wrong type
+(`ERR_INVALID_SOURCE`) and oversized input (`ERR_SOURCE_TOO_LARGE`). Like the
+CLI it never executes the source it is given - it only parses, transpiles,
+compiles and rewrites it.
+
 ## Pipeline
 
 `obfuscate(source, {name, seed})` in `cli.js` runs these passes in
@@ -398,10 +490,11 @@ and they only exist if the runtime provides them.
 ## Tests
 
 ```
-npm test                          # corpus + sample.lua + sample.luau workflows
+npm test                          # corpus + sample.lua + sample.luau + bot workflows
 npm run test:corpus               # test/cases only
 npm run test:sample               # sample.lua only
 npm run test:luau                 # sample.luau only
+npm run test:bot                  # bot workflow only (no token, no network)
 node test/run-tests.js 31         # one corpus case (substring filter)
 ```
 
@@ -514,7 +607,10 @@ about half a second.
 
 ```
 cli.js                       CLI + pipeline orchestration
-package.json                 npm test / npm run build, no dependencies
+studfuscator.js              alias for cli.js, the `npm start` entry point
+bot.js                       Discord bot (discord.js v14, `.l` prefix)
+package.json                 npm test / npm run build / npm run bot
+.env.example                 template for DISCORD_TOKEN
 sample.lua                   self-checking acceptance program (25 feature areas)
 sample.luau                  the same idea for Luau (14 areas, 100+ checks)
 obfuscated.lua               the only file the CLI writes (project root)
@@ -535,9 +631,13 @@ src/runtime-checks.js        dispatch/mask validation, probe, depth guard
 src/macro-processor.js       AST expansion of the six STUD* macros
 src/vm-generator.js          emits the virtual machine and loader
 src/utils.js                 deterministic RNG, name generator, helpers
+src/api.js                   promise-based API: obfuscate, obfuscateInWorker, pool
+src/obfuscate-worker.js      worker_threads entry point for one build
+src/bot-core.js              Discord-free bot logic: parsing, limits, embeds, temp dirs
 test/run-tests.js            corpus parity test harness
 test/run-sample-tests.js     sample.lua acceptance workflow
 test/run-luau-tests.js       sample.luau / detection / transpiler workflow
+test/run-bot-tests.js        bot workflow: parsing, downloads, embeds, isolation
 test/cases/*.lua             31 reference programs
 LICENSE                      MIT licence text
 ```

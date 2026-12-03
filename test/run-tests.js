@@ -176,6 +176,8 @@ function main() {
     }
   }
 
+  fs.rmSync(tmp, { recursive: true, force: true });
+
   process.stdout.write(`\n${passed}/${cases.length} cases passed\n`);
   if (failures.length) {
     process.stdout.write(`${failures.length} failing case(s)\n`);

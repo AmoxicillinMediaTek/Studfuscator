@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Local secrets - never commit the Discord bot token
+.env
+.env.local
+.env.*.local
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
