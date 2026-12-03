@@ -7,11 +7,14 @@
     "studfuscator": "cli.js"
   },
   "scripts": {
-    "test": "node test/run-tests.js && node test/run-sample-tests.js && node test/run-luau-tests.js && node test/anti-tamper.test.js && node test/run-lua-hmac.js",
+    "start": "node studfuscator.js",
+    "bot": "node bot.js",
+    "test": "node test/run-tests.js && node test/run-sample-tests.js && node test/run-luau-tests.js && node test/run-bot-tests.js && node test/anti-tamper.test.js && node test/run-lua-hmac.js",
     "test:crypto": "node test/anti-tamper.test.js && node test/run-lua-hmac.js",
     "test:corpus": "node test/run-tests.js",
     "test:sample": "node test/run-sample-tests.js",
     "test:luau": "node test/run-luau-tests.js",
+    "test:bot": "node test/run-bot-tests.js",
     "build": "node cli.js"
   },
   "engines": {
@@ -26,5 +29,8 @@
   ],
   "license": "MIT",
   "private": true,
-  "dependencies": {}
+  "dependencies": {
+    "discord.js": "^14.28.1",
+    "dotenv": "^18.0.10"
+  }
 }
