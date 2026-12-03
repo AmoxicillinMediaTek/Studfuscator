@@ -9,12 +9,13 @@
   "scripts": {
     "start": "node studfuscator.js",
     "bot": "node bot.js",
-    "test": "node test/run-tests.js && node test/run-sample-tests.js && node test/run-luau-tests.js && node test/run-bot-tests.js && node test/anti-tamper.test.js && node test/run-lua-hmac.js",
+    "test": "node test/run-tests.js && node test/run-sample-tests.js && node test/run-luau-tests.js && node test/run-bot-tests.js && node test/anti-tamper.test.js && node test/run-lua-hmac.js && node test/rubis-client.test.js",
     "test:crypto": "node test/anti-tamper.test.js && node test/run-lua-hmac.js",
     "test:corpus": "node test/run-tests.js",
     "test:sample": "node test/run-sample-tests.js",
     "test:luau": "node test/run-luau-tests.js",
     "test:bot": "node test/run-bot-tests.js",
+    "test:rubis": "node test/rubis-client.test.js",
     "build": "node cli.js"
   },
   "engines": {

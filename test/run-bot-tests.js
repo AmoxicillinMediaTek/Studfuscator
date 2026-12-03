@@ -133,15 +133,24 @@ function makeHandler(options) {
   const opts = options || {};
   const tmpRoot = opts.tmpRoot || fs.mkdtempSync(path.join(os.tmpdir(), 'studfuscator-test-'));
   const logs = [];
+  const uploads = [];
+  const uploadScrap = opts.uploadScrap || (async (input) => {
+    uploads.push(input);
+    return {
+      scrapID: 'test123', url: 'https://rubis.app/view/?scrap=test123&key=test-key',
+      visibility: 'private', accessKey: 'test-key',
+    };
+  });
   const handler = core.createHandler({
     tmpRoot,
     clientId: opts.clientId,
     download: opts.download || (async () => Buffer.from('print("from download")', 'latin1')),
     obfuscate: opts.obfuscate,
+    uploadScrap,
     limits: Object.assign({ COOLDOWN_MS: 0, PROGRESS_EDIT_MS: 0 }, opts.limits || {}),
     logger: (level, text) => logs.push(`${level}: ${text}`),
   });
-  return { handler, tmpRoot, logs };
+  return { handler, tmpRoot, logs, uploads };
 }
 
 /** The Lua 5.1 a Luau program must behave like, i.e. the transpiled source. */
@@ -217,7 +226,9 @@ function checkHelpers() {
     return parsed.kind !== kind || (body && parsed.body !== body);
   });
   report('command parsing', bad.length === 0, bad.map(([input]) => JSON.stringify(input)).join(', '));
-  report('help embed omits the help command row', !core.helpEmbed().description.includes('.l help'));
+  report('help embed documents automatic private Rubiš uploads',
+    core.helpEmbed().description.includes('.l help')
+    && core.helpEmbed().description.includes('upload privately to Rubiš'));
 
   report('code fence stripping',
     core.stripFence('```lua\nprint(1)\n```') === 'print(1)'
@@ -445,7 +456,7 @@ function checkDownload() {
 async function checkTextRequests(interpreter) {
   process.stdout.write('direct text requests\n');
 
-  const { handler, tmpRoot } = makeHandler();
+  const { handler, tmpRoot, uploads } = makeHandler();
   try {
     const io = makeAdapters();
     const source = 'print("Hello World")';
@@ -464,6 +475,11 @@ async function checkTextRequests(interpreter) {
       && report1.attachment && report1.attachment.name === 'obfuscated.lua'
       && report1.attachment.data.length === report1.bytes,
       `ok=${report1.ok} lang=${report1.language} bytes=${report1.bytes} reason=${report1.reason || '-'}`);
+
+    report('Rubiš receives the exact generated output privately',
+      uploads.length === 1 && uploads[0].content === report1.code
+      && uploads[0].visibility === 'private' && uploads[0].title.includes('obfuscated.lua'),
+      `uploads=${uploads.length} visibility=${uploads[0] && uploads[0].visibility}`);
 
     report('result is single line Lua',
       report1.code.split('\n').length === 2 && report1.code.endsWith('\n'),
@@ -495,11 +511,23 @@ async function checkTextRequests(interpreter) {
       && description.includes('Protection: All enabled')
       && description.includes('[+] Obfuscation completed!')
       && description.includes('Your obfuscated file is attached.')
+      && description.includes('Rubiš upload: Successful')
+      && description.includes('https://rubis.app/view/?scrap=test123&key=test-key')
       && Array.isArray(embed.fields) && embed.fields.length >= 3,
       (embed.fields || []).map((f) => `${f.name}=${f.value}`).join(' '));
 
     report('all processing happened in the job directory', countDirEntries(tmpRoot) === 0 && report1.cleanedUp === true,
       `${countDirEntries(tmpRoot)} leftover entr(ies)`);
+
+    const failedUpload = makeHandler({ uploadScrap: async () => { throw core.coreError('ERR_RUBIS_TOO_LARGE', 'Rubiš output is over the service limit.'); } });
+    const failedIO = makeAdapters();
+    const localSuccess = await failedUpload.handler.handleMessage(message('.l print("still local")'), failedIO.adapters);
+    report('Rubiš failure is shown while local output remains successful',
+      localSuccess.ok && localSuccess.attachment && localSuccess.rubisError
+      && localSuccess.embed.description.includes('Rubiš upload: Failed; local obfuscation succeeded.')
+      && failedIO.last().payload.attachment.name === 'obfuscated.lua',
+      localSuccess.rubisError || 'no upload failure reported');
+    fs.rmSync(failedUpload.tmpRoot, { recursive: true, force: true });
 
     if (interpreter) {
       const outcome = runBoth(interpreter, source, report1.code, '.l <code>');

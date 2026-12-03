@@ -12,6 +12,7 @@
  *
  *   .l print("Hello World")   obfuscate code typed in the message
  *   .l                        obfuscate an attached .lua / .luau / .txt file
+ *   .l help                   command list and Rubiš upload behavior
  *   .l help                   command list
  *
  * Every request runs the real engine - the same detector, transpiler, minifier,

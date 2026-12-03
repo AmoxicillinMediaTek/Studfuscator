@@ -272,11 +272,19 @@ alias, so both entry points share one implementation.
 | --- | --- |
 | `.l print("hi")` | obfuscates the inline code |
 | `.l` plus an attached `.lua`, `.luau` or `.txt` | obfuscates the file |
-| `.l help` | posts the command summary |
+| `.l help` | posts the command summary and explains automatic private Rubiš uploads |
 | `.l` with a Markdown fenced block | the fence and its `lua`/`luau` info string are stripped |
 
 Lua 5.1 and Luau are both accepted. The language is detected from the source
 text itself, exactly as in the CLI, and reported in the reply.
+
+Every successful bot build also posts the generated `obfuscated.lua` to
+[Rubiš](https://rubis.app) as a private scrap and includes its actual
+`view_with_key` URL in the reply. Rubiš free-plan scraps are limited to 3 MB;
+if that limit, a service error or a network problem prevents the upload, the
+local obfuscation still succeeds and the reply says the Rubiš upload failed
+while attaching the generated file. The bot sends the generated UTF-8 source as
+`text/plain` to the documented [Rubiš v2 OpenAPI endpoint](https://api.rubis.app/v2/swagger.json).
 
 ### Limits
 
@@ -302,6 +310,7 @@ long job cannot stall the gateway heartbeat.
 message  ->  bot.js                 discord.js client, intents, adapters, shutdown
              src/bot-core.js        command parsing, validation, embeds, cooldown, temp dirs
              src/api.js             obfuscate(source) -> { code, language, stats, steps }
+             src/rubis-client.js    private Rubiš scrap creation and response validation
              src/obfuscate-worker.js runs one build on a worker thread
              cli.js                 the pipeline itself (unchanged)
 ```
@@ -660,6 +669,7 @@ test/run-luau-tests.js       sample.luau / detection / transpiler workflow
 test/anti-tamper.test.js      Node HMAC vectors and tamper checks
 test/run-lua-hmac.js          generated Lua HMAC vectors and VM-table tamper checks
 test/run-bot-tests.js        bot workflow: parsing, downloads, embeds, isolation
+test/rubis-client.test.js   Rubiš schema, privacy, timeout and failure handling
 test/cases/*.lua             31 reference programs
 LICENSE                      MIT licence text
 ```

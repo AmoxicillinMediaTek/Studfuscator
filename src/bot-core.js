@@ -23,6 +23,7 @@ const path = require('path');
 const fsp = require('fs/promises');
 
 const api = require('./api');
+const rubis = require('./rubis-client');
 
 /** Command prefix. */
 const PREFIX = '.l';
@@ -57,6 +58,7 @@ const HELP_TEXT = [
   '',
   '.l <code>    Obfuscate direct Lua/Luau text',
   '.l           Obfuscate an attached file',
+  '.l help      Show commands; successful builds upload privately to Rubiš',
   '',
   'Supported files:',
   '.lua',
@@ -233,7 +235,7 @@ function validateTextSource(source, limits) {
   if (text.indexOf('\u0000') !== -1) {
     return { ok: false, reason: 'The source contains binary data (NUL bytes). Send text Lua or Luau only.' };
   }
-  const bytes = Buffer.byteLength(text, 'latin1');
+  const bytes = Buffer.byteLength(text, 'utf8');
   if (bytes > max) {
     return {
       ok: false,
@@ -352,6 +354,11 @@ function successEmbed(info) {
   const steps = stepLines(data.steps, data.maxSteps);
   if (steps.length) lines.push('', ...steps);
   lines.push('', 'Your obfuscated file is attached.');
+  if (data.rubis && data.rubis.url) {
+    lines.push('', 'Rubiš upload: Successful', `Rubiš Link: ${data.rubis.url}`);
+  } else {
+    lines.push('', 'Rubiš upload: Failed; local obfuscation succeeded.', `Reason: ${clamp(redact(data.rubisError || 'Unknown upload error.'), 300)}`);
+  }
 
   const fields = [];
   if (stats.instructions) fields.push({ name: 'Instructions', value: String(stats.instructions), inline: true });
@@ -580,6 +587,7 @@ function createHandler(options) {
   const opts = options || {};
   const limits = Object.assign({}, LIMITS, opts.limits || {});
   const obfuscate = opts.obfuscate || ((source, o) => api.obfuscateInWorker(source, o));
+  const uploadScrap = opts.uploadScrap || rubis.uploadScrap;
   const detect = opts.detect || ((source, o) => api.detectSource(source, o));
   const download = opts.download || ((url, o) => downloadAttachment(url, o));
   const tmpRoot = opts.tmpRoot || os.tmpdir();
@@ -738,7 +746,11 @@ function createHandler(options) {
         if (bytes.length > limits.MAX_FILE_BYTES) {
           throw coreError('ERR_TOO_LARGE', `The file is ${humanBytes(bytes.length)}; the limit is ${humanBytes(limits.MAX_FILE_BYTES)}.`);
         }
-        source = bytes.toString('latin1');
+        try {
+          source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        } catch (_) {
+          throw coreError('ERR_INVALID_UTF8', 'The attached source is not valid UTF-8 text.');
+        }
         steps.push(`File received: ${inputName}`);
       } else {
         steps.push('Source received');
@@ -748,7 +760,7 @@ function createHandler(options) {
       // files exactly like the CLI does, and the job can be inspected or
       // cleaned up as one unit.
       const sourcePath = assertInside(dir, path.join(dir, inputName));
-      await fsp.writeFile(sourcePath, source, 'latin1');
+      await fsp.writeFile(sourcePath, source, 'utf8');
 
       let language = null;
       try {
@@ -794,16 +806,32 @@ function createHandler(options) {
       steps.push('Obfuscation completed!');
 
       const outputPath = assertInside(dir, path.join(dir, OUTPUT_NAME));
-      await fsp.writeFile(outputPath, result.code, 'latin1');
+      await fsp.writeFile(outputPath, result.code, 'utf8');
       const data = await fsp.readFile(outputPath);
       report.attachment = { name: OUTPUT_NAME, data };
       report.bytes = data.length;
+
+      let rubisResult = null;
+      let rubisError = null;
+      try {
+        rubisResult = await uploadScrap({
+          content: result.code,
+          title: `Studfuscator ${result.language === 'luau' ? 'Luau' : 'Lua 5.1'} obfuscated.lua`,
+          visibility: 'private',
+        });
+        report.rubis = rubisResult;
+      } catch (err) {
+        rubisError = redact(err && err.message ? err.message : 'Rubiš upload failed.');
+        report.rubisError = rubisError;
+      }
 
       const embed = successEmbed({
         language: result.language === 'luau' ? 'Luau' : 'Lua 5.1',
         stats: result.stats,
         bytes: data.length,
         steps,
+        rubis: rubisResult,
+        rubisError,
         maxSteps: limits.MAX_STEPS,
       });
       report.embed = embed;
