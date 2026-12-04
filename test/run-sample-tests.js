@@ -28,7 +28,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const { obfuscate, OUTPUT_NAME } = require('../cli.js');
+const { obfuscate, OUTPUT_NAME, WATERMARK } = require('../cli.js');
 
 const ROOT = path.join(__dirname, '..');
 const SAMPLE = path.join(ROOT, 'sample.lua');
@@ -156,11 +156,12 @@ function main() {
       if (/\bsample\.lua\b/.test(build.lua)) fail(`build seed ${seed} source leak`, 'the output mentions the input file name');
 
       const body = build.lua.replace(/\n$/, '');
-      const lineCount = body.split('\n').length;
+      const lines = body.split('\n');
       report(
-        `seed ${seed}: single line output`,
-        lineCount === 1 && build.stats.lines === 1,
-        `${lineCount} line(s), ${body.length} bytes`,
+        `seed ${seed}: watermark line then one code line`,
+        lines.length === 2 && lines[0] === `-- ${WATERMARK}`
+          && lines[1].length > 0 && build.stats.lines === 2,
+        `${lines.length} line(s), ${body.length} bytes`,
       );
 
       const check = run(interpreter.name, ['-e', `assert(loadfile(${JSON.stringify(file)}))`]);

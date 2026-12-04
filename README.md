@@ -50,8 +50,13 @@ npm bin points at the same file). No flags, no config file, no prompts, no optio
 arguments, and no output directory: every protection layer always runs and the
 result is always written to `obfuscated.lua` in the project root, overwriting it
 on success. The input file is never modified, and the protected program is
-written as **one single line** (like the input, it loses every comment, indent
-and line break).
+written with a leading watermark line followed by **one single line** of code
+(like the input, the code loses every comment, indent and line break):
+
+```lua
+-- [{studfuscator | .gg/KKDyJPCvXz}]
+local ... -- the protected program, all on this one line
+```
 
 ```
   _____ _             _  __           _           _
@@ -207,10 +212,12 @@ On this project's corpus (31 programs) the minifier removes 16.6% of the bytes
 
 The same minifier folds the **generated** program onto a single line before it
 is written. The VM source is produced with readable layout, then run through the
-minifier, so `obfuscated.lua` is one line of about 340 KB for `sample.lua`
-(345 468 bytes, one line, 1.2% shorter than the unminified build). Comments,
-indentation and newlines disappear; a single space is written only where two
-tokens would otherwise merge, which is why the folded file still has to be
+minifier, so `obfuscated.lua` is the `-- [{studfuscator | .gg/KKDyJPCvXz}]`
+watermark line plus one line of about 340 KB for `sample.lua`
+(345 468 bytes, 1.2% shorter than the unminified build). Comments,
+indentation and newlines disappear (the watermark is prepended afterwards, so
+it is kept); a single space is written
+only where two tokens would otherwise merge, which is why the folded file still has to be
 verified -- and it is: the output is re-lexed and re-parsed exactly like a
 minified input, and the result is rejected if a single token or tree node
 changed. Only newlines that are part of a long string can survive.
@@ -223,7 +230,8 @@ The CLI is a thin wrapper over one function:
 const { obfuscate } = require('./cli.js');
 
 const { lua, stats, minified } = obfuscate(source, { name: 'input.lua', seed: 1234 });
-// lua      -> the protected program, one line (write it as latin1)
+// lua      -> the watermark line plus the protected program on one line
+//             (write it as latin1)
 // minified -> { source, before, after, removed, fallback } for the input
 // stats    -> { language, original, source, minified, protos, constants,
 //               instructions, chunks, bytes, lines,
@@ -499,8 +507,9 @@ and they only exist if the runtime provides them.
   differences) is not provided. A translated program still needs its runtime.
 * **Error message positions change.** Protected functions correspond to the
   generated file, so `error(msg)` used with the default level, failed `assert`,
-  and runtime errors report positions inside `obfuscated.lua` — and because that
-  file is a single line, the reported line is always `1`. Message text itself is
+  and runtime errors report positions inside `obfuscated.lua` — and because the
+  protected code is a single line below the watermark, the reported line is
+  always `2`. Message text itself is
   preserved; use `error(msg, 0)` when the text must be byte-identical.
 * **`debug` introspection shows VM frames** (`debug.getinfo`, `debug.traceback`
   see the interpreter, not the original functions), and `string.dump` on a
@@ -534,7 +543,8 @@ All harnesses auto-detect a Lua interpreter (`lua5.1`, `lua5`, `lua`, `luajit`).
 3. runs each build in the generated VM and requires **byte-identical stdout and
    the same exit status**,
 4. requires that two seeds never produce identical output, that the output is
-   not suspiciously small, that it is exactly one line, and that no declared
+   not suspiciously small, that it is the watermark line plus one code line,
+   and that no declared
    identifier of five characters or more from the original survives anywhere in
    a build.
 
@@ -560,8 +570,8 @@ The workflow then:
 2. obfuscates the sample once per seed in `SEEDS` and requires every build to
    reproduce the reference stdout, stderr and exit status exactly,
 3. loads each build with `loadfile` to prove it is a valid Lua chunk, requires
-   every build to be a single line, and requires all builds to differ byte for
-   byte,
+   every build to be the watermark line plus one code line, and requires all
+   builds to differ byte for byte,
 4. runs the CLI end to end, checks the `[SUCCESS] Output: <absolute path>` line
    and that the file it wrote behaves identically,
 5. re-hashes `sample.lua` and fails if the input changed during the run.
@@ -581,8 +591,8 @@ the file name:
    no feature tags. It then has to run on a stock interpreter and report
    `failures: 0` for its own 100+ checks, twice, with identical output.
 3. **Builds.** Three seeds, each required to report `luau`, to record lowered
-   constructs, to be a single line, to load with `loadfile`, to differ from the
-   other builds, and to reproduce the transpiled reference stdout, stderr and
+   constructs, to be the watermark line plus one code line, to load with
+   `loadfile`, to differ from the other builds, and to reproduce the transpiled reference stdout, stderr and
    exit status byte for byte.
 4. **Runtime references.** A probe using `game:GetService`, `Instance.new`,
    `task.wait` and `workspace` must keep every one of those calls verbatim in

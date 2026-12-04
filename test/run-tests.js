@@ -23,7 +23,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const { obfuscate } = require('../cli.js');
+const { obfuscate, WATERMARK } = require('../cli.js');
 
 const CASES_DIR = path.join(__dirname, 'cases');
 const SEEDS = [1, 7, 20240101, 0xdeadbeef % 0xffffffff];
@@ -139,10 +139,12 @@ function main() {
       if (!/function/.test(result.lua)) problems.push(`seed ${seed}: output contains no functions`);
       if (result.lua.length < 2000) problems.push(`seed ${seed}: output suspiciously small (${result.lua.length} bytes)`);
 
-      // the protected program is folded onto one line, nothing is left to read
-      const body = result.lua.replace(/\n$/, '');
-      if (result.stats.lines !== 1 || body.includes('\n')) {
-        problems.push(`seed ${seed}: output is not a single line (${body.split('\n').length} lines)`);
+      // the watermark leads, then the protected program is folded onto one
+      // line, nothing is left to read
+      const lines = result.lua.replace(/\n$/, '').split('\n');
+      if (result.stats.lines !== 2 || lines.length !== 2
+          || lines[0] !== `-- ${WATERMARK}` || lines[1].length === 0) {
+        problems.push(`seed ${seed}: expected watermark line + one code line (${lines.length} lines)`);
       }
     }
 

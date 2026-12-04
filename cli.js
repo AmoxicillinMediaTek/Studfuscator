@@ -33,6 +33,10 @@ const vmGenerator = require('./src/vm-generator');
 const OUTPUT_NAME = 'obfuscated.lua';
 const OUTPUT_PATH = path.join(__dirname, OUTPUT_NAME);
 
+// Stamped onto every protected build after the pipeline has run, so it survives
+// the final minification pass (comments in the generated source are stripped).
+const WATERMARK = '[{studfuscator | .gg/KKDyJPCvXz}]';
+
 const BANNER = [
   '  _____ _             _  __           _           _',
   ' / ____| |           | |/ _|         | |         | |',
@@ -82,8 +86,11 @@ function summarizeCounts(counts) {
  */
 function compactOutput(lua, name) {
   const packed = minify(lua, { name: name || OUTPUT_NAME });
-  const text = packed.source;
-  const output = text.endsWith('\n') ? text : `${text}\n`;
+  // Stamp the watermark on its own line above the program.  It is written
+  // after the minifier so it is not stripped like the comments in the
+  // generated source, and a leading comment cannot change behaviour.
+  const body = packed.source.replace(/\n+$/, '');
+  const output = `-- ${WATERMARK}\n${body}\n`;
   return {
     lua: output,
     before: lua.length,
@@ -244,6 +251,6 @@ function main(argv) {
   out.write(`\n[SUCCESS] Output: ${OUTPUT_PATH}\n`);
 }
 
-module.exports = { obfuscate, compactOutput, main, summarize, summarizeCounts, OUTPUT_NAME, OUTPUT_PATH, BANNER };
+module.exports = { obfuscate, compactOutput, main, summarize, summarizeCounts, OUTPUT_NAME, OUTPUT_PATH, BANNER, WATERMARK };
 
 if (require.main === module) main(process.argv);

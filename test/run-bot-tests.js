@@ -41,6 +41,7 @@ const { spawnSync } = require('child_process');
 
 const core = require('../src/bot-core');
 const api = require('../src/api');
+const { WATERMARK } = require('../cli.js');
 const bot = require('../bot.js');
 const { detect } = require('../src/language-detector');
 const { Transpiler } = require('../src/luau-transpiler');
@@ -478,8 +479,9 @@ async function checkTextRequests(interpreter) {
       && uploads[0].visibility === 'private' && uploads[0].title.includes('obfuscated.lua'),
       `uploads=${uploads.length} visibility=${uploads[0] && uploads[0].visibility}`);
 
-    report('result is single line Lua',
-      report1.code.split('\n').length === 2 && report1.code.endsWith('\n'),
+    report('result is a watermark line then one line of Lua',
+      report1.code.split('\n').length === 3 && report1.code.endsWith('\n')
+      && report1.code.startsWith(`-- ${WATERMARK}\n`),
       `${report1.code.length} bytes, ${report1.code.split('\n').length - 1} line(s)`);
 
     report('engine steps are reported in order',

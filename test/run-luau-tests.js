@@ -29,7 +29,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const { obfuscate, OUTPUT_NAME } = require('../cli.js');
+const { obfuscate, OUTPUT_NAME, WATERMARK } = require('../cli.js');
 const { detect } = require('../src/language-detector');
 const { Transpiler } = require('../src/luau-transpiler');
 const { parse } = require('../src/parser');
@@ -310,8 +310,13 @@ function checkBuilds(interpreter, source, reference) {
     );
 
     const body = build.lua.replace(/\n$/, '');
-    const lineCount = body.split('\n').length;
-    report(`seed ${seed}: single line output`, lineCount === 1 && build.stats.lines === 1, `${lineCount} line(s), ${body.length} bytes`);
+    const lines = body.split('\n');
+    report(
+      `seed ${seed}: watermark line then one code line`,
+      lines.length === 2 && lines[0] === `-- ${WATERMARK}`
+        && lines[1].length > 0 && build.stats.lines === 2,
+      `${lines.length} line(s), ${body.length} bytes`,
+    );
     if (build.lua.length < 2000) fail(`seed ${seed} size`, `only ${build.lua.length} bytes`);
 
     const file = path.join(reference.tmp, `build-${seed}.lua`);

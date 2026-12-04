@@ -375,7 +375,7 @@ function generate(bundle, rng, hooks) {
   const entryFn = g('entryfn');
   const CS = 'co';
 
-  L.push('-- studfuscator :: protected build');
+  L.push('-- studfuscator | .gg/KKDyJPCvXz');
   L.push(`local ${entryName} = (function()`);
   L.push(
     `  local ${g('tonumber')}, ${g('type')}, ${g('error')}, ${g('pairs')}, ${g('select')}, `
