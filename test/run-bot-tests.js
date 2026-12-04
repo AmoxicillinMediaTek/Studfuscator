@@ -282,8 +282,17 @@ function checkHelpers() {
     oversized.ok === false && oversized.reason.includes('5 MB')
     && wrongType.ok === false && wrongType.reason.includes('.lua, .luau, .txt')
     && offSite.ok === false && offSite.reason.toLowerCase().includes('refused')
-    && fine.ok === true && fine.name === 'a.lua',
+    && fine.ok === true && fine.name === 'a.lua'
+    && Array.isArray(fine.urls) && fine.urls.length === 1 && fine.urls[0] === fine.url,
     [oversized.reason, wrongType.reason, offSite.reason, fine.name].join(' | '));
+
+  // discord.js `message.attachments` is a Collection (a Map): iterating it
+  // directly yields [id, attachment] pairs, so the picker must read values().
+  const fromCollection = core.pickAttachment(new Map([['1', attachment('a.lua')]]));
+  report('Map-like attachment collections are read by value',
+    Boolean(fromCollection) && fromCollection.valid.ok === true
+    && fromCollection.valid.name === 'a.lua',
+    fromCollection ? (fromCollection.valid.reason || fromCollection.valid.name) : 'nothing picked');
 
   report('text validation',
     core.validateTextSource('print(1)').ok
@@ -380,6 +389,29 @@ function checkDownload() {
     report('download request hardening',
       asserted.length === 1 && asserted[0].redirect === 'follow' && !!asserted[0].signal,
       asserted.length ? `redirect=${asserted[0].redirect} signal=${!!asserted[0].signal}` : 'fetch not called');
+
+    const authenticated = [];
+    await guard(() => core.downloadAttachment(cdn, {
+      token: 'test.token.value',
+      fetchImpl: async (url, options) => { authenticated.push(options); return streaming(); },
+    }));
+    report('download identifies as DiscordBot and sends the bot token',
+      authenticated.length === 1
+      && /^DiscordBot \(/.test(authenticated[0].headers['user-agent'])
+      && authenticated[0].headers.authorization === 'Bot test.token.value',
+      authenticated.length
+        ? `ua=${authenticated[0].headers['user-agent']} auth=${Boolean(authenticated[0].headers.authorization)}`
+        : 'fetch not called');
+
+    const proxyCdn = 'https://media.discordapp.net/attachments/1/2/a.lua?ex=abc';
+    const fallback = await guard(() => core.downloadAttachment([cdn, proxyCdn], {
+      fetchImpl: async (url) => (url === cdn
+        ? { ok: false, status: 404, headers: headers() }
+        : streaming()),
+    }));
+    report('download falls back to the proxy URL',
+      fallback.value && fallback.value.toString('latin1') === 'print(1)\n',
+      fallback.error ? fallback.error.message : `${fallback.value && fallback.value.length} bytes`);
 
     const offSite = await guard(() => core.downloadAttachment('http://localhost/a.lua', { fetchImpl: async () => { throw new Error('fetch must not run'); } }));
     report('non-Discord URL refused', offSite.error && offSite.error.code === 'ERR_BAD_URL', offSite.error && offSite.error.message);
@@ -570,9 +602,10 @@ async function checkFileRequests(interpreter) {
   let downloadCalls = 0;
   let dirsDuringDownload = [];
   const { handler, tmpRoot } = makeHandler({
-    download: async (url) => {
+    download: async (urls) => {
       downloadCalls += 1;
       dirsDuringDownload = fs.readdirSync(tmpRoot);
+      const url = Array.isArray(urls) ? urls[0] : urls;
       return Buffer.from(url.includes('luau') ? luauSource : caseSource, 'latin1');
     },
   });
@@ -587,6 +620,15 @@ async function checkFileRequests(interpreter) {
       && report1.language === 'lua'
       && report1.embed.description.includes('File: obfuscated.lua'),
       `ok=${report1.ok} lang=${report1.language} reason=${report1.reason || '-'}`);
+
+    const ioCollection = makeAdapters();
+    const fromCollection = await handler.handleMessage(
+      message('.l', new Map([['1', attachment('01_basics.lua')]])),
+      ioCollection.adapters,
+    );
+    report('.l + attachment from a discord.js Collection succeeds',
+      fromCollection.ok === true && (fromCollection.steps || [])[0] === 'File received: 01_basics.lua',
+      `ok=${fromCollection.ok} reason=${fromCollection.reason || '-'}`);
 
     report('per-request temp directory is used while working',
       dirsDuringDownload.length === 1 && dirsDuringDownload[0].startsWith('studfuscator-')
@@ -631,7 +673,8 @@ async function checkRejections() {
   process.stdout.write('rejections\n');
 
   // One handler whose downloader serves each failure case its own payload.
-  const downloads = async (url) => {
+  const downloads = async (urls) => {
+    const url = Array.isArray(urls) ? urls[0] : urls;
     if (url.includes('broken')) throw core.coreError('ERR_DOWNLOAD', 'the attachment could not be downloaded (HTTP 500)');
     if (url.includes('empty')) return Buffer.alloc(0);
     if (url.includes('bad')) return Buffer.from('print(', 'latin1');
@@ -710,7 +753,8 @@ async function checkIsolation() {
 
   const seen = [];
   const { handler, tmpRoot } = makeHandler({
-    download: async (url) => {
+    download: async (urls) => {
+      const url = Array.isArray(urls) ? urls[0] : urls;
       seen.push({ url, listing: fs.readdirSync(tmpRoot).slice().sort() });
       return Buffer.from(`print("${url.includes('two') ? 'two' : 'one'}")`, 'latin1');
     },

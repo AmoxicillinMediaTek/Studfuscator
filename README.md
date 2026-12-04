@@ -306,7 +306,10 @@ while attaching the generated file. The bot sends the generated UTF-8 source as
 
 Every request gets its own `mkdtemp` directory which is always removed again,
 attachment URLs must be Discord CDN URLs, downloads are size-capped and
-aborted on a timer, and file names are sanitised - an upload called
+aborted on a timer, and file names are sanitised. Downloads identify as
+`DiscordBot`, send the bot token when one is configured (Discord's CDN can
+reject anonymous fetches), fall back from the CDN URL to the proxy URL, and
+retry once on a transient failure; an upload called
 `../../etc/passwd.lua` is written as `passwd.lua` inside the job directory. The
 bot token is never logged or echoed, and builds run on worker threads so one
 long job cannot stall the gateway heartbeat.

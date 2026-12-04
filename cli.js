@@ -23,6 +23,7 @@ const { Transpiler } = require('./src/luau-transpiler');
 const { minify } = require('./src/minifier');
 const { compile } = require('./src/compiler');
 const { processMacros } = require('./src/macro-processor');
+const bytecodeOptimize = require('./src/bytecode-optimize');
 const { Rng, NameGen } = require('./src/utils');
 const randomizer = require('./src/instruction-randomizer');
 const controlFlow = require('./src/control-flow');
@@ -149,6 +150,9 @@ function obfuscate(source, options) {
   const chunk = parse(minified.source, { filename: name });
   const program = compile(processMacros(chunk, { rng, names, filename: name }), { filename: name });
   const protos = program.protos;
+
+  // Remove per-local box allocations where no closure captures the local.
+  bytecodeOptimize.optimize(protos);
 
   log('Encrypting constants');
   const consts = constantEncryption.encrypt(program.pool, protos, rng);

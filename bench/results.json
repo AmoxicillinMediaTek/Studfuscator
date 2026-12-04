@@ -1,0 +1,299 @@
+{
+  "date": "2026-12-04T08:30:56.655Z",
+  "options": {
+    "iters": 3,
+    "seed": 1234,
+    "interpreter": "lua5.1",
+    "cases": null,
+    "keep": false
+  },
+  "totals": {
+    "originalMs": 46.92999999999999,
+    "minifiedMs": 47.184000000000005,
+    "obfuscatedMs": 943.9699999999999,
+    "initMs": 17.383666666666667,
+    "originalMemKb": 1219.3,
+    "obfuscatedMemKb": 19180.7
+  },
+  "rows": [
+    {
+      "case": "arithmetic",
+      "artifacts": {
+        "original": {
+          "runMs": 8.827,
+          "initMs": 0.052,
+          "memKb": 3.2,
+          "result": ""
+        },
+        "minified": {
+          "runMs": 8.793000000000001,
+          "initMs": 0.05299999999999999,
+          "memKb": 3.2,
+          "result": ""
+        },
+        "obfuscated": {
+          "runMs": 94.624,
+          "initMs": 1.7630000000000001,
+          "memKb": 1200.7,
+          "result": ""
+        }
+      },
+      "bytes": {
+        "original": 235,
+        "minified": 101,
+        "obfuscated": 17611
+      },
+      "result": "",
+      "ok": true,
+      "overhead": 1071.983686416676
+    },
+    {
+      "case": "calls",
+      "artifacts": {
+        "original": {
+          "runMs": 1.221,
+          "initMs": 0.06800000000000002,
+          "memKb": 5.5,
+          "result": ""
+        },
+        "minified": {
+          "runMs": 1.33,
+          "initMs": 0.06766666666666667,
+          "memKb": 5.5,
+          "result": ""
+        },
+        "obfuscated": {
+          "runMs": 96.178,
+          "initMs": 2.0383333333333336,
+          "memKb": 1630,
+          "result": ""
+        }
+      },
+      "bytes": {
+        "original": 332,
+        "minified": 193,
+        "obfuscated": 20422
+      },
+      "result": "",
+      "ok": true,
+      "overhead": 7876.986076986075
+    },
+    {
+      "case": "closures",
+      "artifacts": {
+        "original": {
+          "runMs": 1.5859999999999999,
+          "initMs": 0.06433333333333333,
+          "memKb": 46.5,
+          "result": ""
+        },
+        "minified": {
+          "runMs": 1.5839999999999999,
+          "initMs": 0.064,
+          "memKb": 46.5,
+          "result": ""
+        },
+        "obfuscated": {
+          "runMs": 93.814,
+          "initMs": 1.9583333333333333,
+          "memKb": 1510.3,
+          "result": ""
+        }
+      },
+      "bytes": {
+        "original": 291,
+        "minified": 196,
+        "obfuscated": 20156
+      },
+      "result": "",
+      "ok": true,
+      "overhead": 5915.132408575032
+    },
+    {
+      "case": "coroutines",
+      "artifacts": {
+        "original": {
+          "runMs": 7.301,
+          "initMs": 0.06533333333333333,
+          "memKb": 5.5,
+          "result": ""
+        },
+        "minified": {
+          "runMs": 7.338,
+          "initMs": 0.06733333333333331,
+          "memKb": 5.5,
+          "result": ""
+        },
+        "obfuscated": {
+          "runMs": 108.068,
+          "initMs": 2.028666666666667,
+          "memKb": 1240.4,
+          "result": ""
+        }
+      },
+      "bytes": {
+        "original": 293,
+        "minified": 197,
+        "obfuscated": 21109
+      },
+      "result": "",
+      "ok": true,
+      "overhead": 1480.180797151075
+    },
+    {
+      "case": "events",
+      "artifacts": {
+        "original": {
+          "runMs": 3.2399999999999998,
+          "initMs": 0.06533333333333333,
+          "memKb": 8.3,
+          "result": ""
+        },
+        "minified": {
+          "runMs": 3.5109999999999997,
+          "initMs": 0.06499999999999999,
+          "memKb": 8.3,
+          "result": ""
+        },
+        "obfuscated": {
+          "runMs": 112.36500000000001,
+          "initMs": 1.8586666666666667,
+          "memKb": 1291,
+          "result": ""
+        }
+      },
+      "bytes": {
+        "original": 294,
+        "minified": 179,
+        "obfuscated": 20543
+      },
+      "result": "",
+      "ok": true,
+      "overhead": 3468.0555555555566
+    },
+    {
+      "case": "init",
+      "artifacts": {
+        "original": {
+          "runMs": 0.031,
+          "initMs": 0.028333333333333335,
+          "memKb": 0.6,
+          "result": ""
+        },
+        "minified": {
+          "runMs": 0.034,
+          "initMs": 0.026999999999999996,
+          "memKb": 0.6,
+          "result": ""
+        },
+        "obfuscated": {
+          "runMs": 46.288000000000004,
+          "initMs": 1.579,
+          "memKb": 1168.9,
+          "result": ""
+        }
+      },
+      "bytes": {
+        "original": 144,
+        "minified": 17,
+        "obfuscated": 13738
+      },
+      "result": "",
+      "ok": true,
+      "overhead": 149316.12903225806
+    },
+    {
+      "case": "mixed",
+      "artifacts": {
+        "original": {
+          "runMs": 9.554,
+          "initMs": 0.07433333333333333,
+          "memKb": 4.7,
+          "result": ""
+        },
+        "minified": {
+          "runMs": 9.474,
+          "initMs": 0.07333333333333333,
+          "memKb": 4.7,
+          "result": ""
+        },
+        "obfuscated": {
+          "runMs": 150.294,
+          "initMs": 2.1243333333333334,
+          "memKb": 2799.5,
+          "result": ""
+        }
+      },
+      "bytes": {
+        "original": 377,
+        "minified": 244,
+        "obfuscated": 21361
+      },
+      "result": "",
+      "ok": true,
+      "overhead": 1573.1002721373247
+    },
+    {
+      "case": "strings",
+      "artifacts": {
+        "original": {
+          "runMs": 8.861,
+          "initMs": 0.062,
+          "memKb": 617,
+          "result": ""
+        },
+        "minified": {
+          "runMs": 8.889,
+          "initMs": 0.06233333333333334,
+          "memKb": 617,
+          "result": ""
+        },
+        "obfuscated": {
+          "runMs": 102.352,
+          "initMs": 1.9559999999999997,
+          "memKb": 2650.2,
+          "result": ""
+        }
+      },
+      "bytes": {
+        "original": 278,
+        "minified": 201,
+        "obfuscated": 20243
+      },
+      "result": "",
+      "ok": true,
+      "overhead": 1155.0840762893579
+    },
+    {
+      "case": "tables",
+      "artifacts": {
+        "original": {
+          "runMs": 6.309,
+          "initMs": 0.06433333333333333,
+          "memKb": 528,
+          "result": ""
+        },
+        "minified": {
+          "runMs": 6.231000000000001,
+          "initMs": 0.06,
+          "memKb": 528,
+          "result": ""
+        },
+        "obfuscated": {
+          "runMs": 139.987,
+          "initMs": 2.0773333333333333,
+          "memKb": 5689.7,
+          "result": ""
+        }
+      },
+      "bytes": {
+        "original": 277,
+        "minified": 180,
+        "obfuscated": 22120
+      },
+      "result": "",
+      "ok": true,
+      "overhead": 2218.846092883183
+    }
+  ]
+}

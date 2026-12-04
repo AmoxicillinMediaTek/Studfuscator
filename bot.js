@@ -139,6 +139,9 @@ function attach(client, options) {
       tmpRoot: opts.tmpRoot,
       limits: opts.limits,
       clientId: client.user ? client.user.id : null,
+      // The CDN can refuse an anonymous fetch; the same bot credentials that
+      // opened the gateway are accepted for attachment downloads.
+      token: opts.token || client.token || process.env.DISCORD_TOKEN || null,
       logger: (level, message) => logger(level, message),
     });
     logger('info', `logged in as ${client.user ? client.user.tag : 'unknown'} (${client.user ? client.user.id : '?'})`);
@@ -228,7 +231,7 @@ async function start(options) {
   if (removed) logger('info', `removed ${removed} stale job director${removed === 1 ? 'y' : 'ies'}`);
 
   const client = opts.client || createClient();
-  const attached = attach(client, opts);
+  const attached = attach(client, Object.assign({}, opts, { token }));
 
   const shutdown = async (signal) => {
     logger('info', `shutting down (${signal})`);

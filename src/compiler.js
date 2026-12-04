@@ -505,8 +505,13 @@ class Compiler {
       fs.emit('RETURNE', base, fixed, 0, 0, node.line);
     } else {
       if (exprs.length === 1) {
-        this.exprToVR(fs, last);
-        fs.emit('RETURNV', 0, 0, 0, 0, node.line);
+        // A single, non-multi expression returns exactly one value, so it can
+        // go straight into a register and be returned by RETURN.  The old path
+        // routed it through the multivalue list (TOVR + RETURNV), which costs
+        // an extra instruction and an unpack on every such return.
+        const t = fs.reserve(1);
+        this.exprToReg(fs, last, t);
+        fs.emit('RETURN', t, 1, 0, 0, node.line);
       } else {
         this.exprToReg(fs, last, base + fixed);
         fs.emit('RETURN', base, exprs.length, 0, 0, node.line);

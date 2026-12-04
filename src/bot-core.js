@@ -192,14 +192,32 @@ function isAllowedUrl(value, suffixes) {
   return allowed.some((suffix) => host.length > suffix.length && host.endsWith(suffix));
 }
 
-/** Prefer the refreshed CDN url, fall back to the proxy url. */
-function pickAttachmentUrl(attachment, suffixes) {
-  if (!attachment) return null;
+/**
+ * Every allow-listed URL for an attachment, in the order to try them: the
+ * refreshed CDN url first, then the proxy url.  Discord's signed CDN links can
+ * fail for reasons outside our control (expiry, regional blocks), so the
+ * downloader falls back to the next candidate instead of giving up on the
+ * first one.
+ */
+function pickAttachmentUrls(attachment, suffixes) {
+  if (!attachment) return [];
   const candidates = [attachment.url, attachment.proxyURL, attachment.proxy_url];
+  const seen = new Set();
+  const urls = [];
   for (const candidate of candidates) {
-    if (candidate && isAllowedUrl(candidate, suffixes)) return String(candidate);
+    if (!candidate || !isAllowedUrl(candidate, suffixes)) continue;
+    const url = String(candidate);
+    if (seen.has(url)) continue;
+    seen.add(url);
+    urls.push(url);
   }
-  return null;
+  return urls;
+}
+
+/** First allow-listed URL, or null.  Kept for callers that only need one. */
+function pickAttachmentUrl(attachment, suffixes) {
+  const urls = pickAttachmentUrls(attachment, suffixes);
+  return urls.length ? urls[0] : null;
 }
 
 /** Validate the direct-text form (`.l <code>`). */
@@ -249,17 +267,32 @@ function validateAttachment(attachment, limits, suffixes) {
     };
   }
 
-  const url = pickAttachmentUrl(attachment, suffixes);
-  if (!url) {
+  const urls = pickAttachmentUrls(attachment, suffixes);
+  if (!urls.length) {
     return { ok: false, name, reason: 'Refused to download the attachment: not a Discord CDN URL.' };
   }
 
-  return { ok: true, name, url, size };
+  return { ok: true, name, url: urls[0], urls, size };
+}
+
+/**
+ * Normalise `message.attachments` to a list of attachment objects.
+ *
+ * discord.js hands over a `Collection`, which extends `Map`: a plain
+ * `Array.from()` over it yields `[id, attachment]` pairs, not attachments.
+ * Map-like inputs are therefore read through `values()`; arrays and other
+ * iterables keep their normal meaning.
+ */
+function attachmentList(attachments) {
+  if (attachments == null) return [];
+  if (Array.isArray(attachments)) return attachments;
+  if (typeof attachments.values === 'function') return Array.from(attachments.values());
+  return Array.from(attachments);
 }
 
 /** Pick the first supported attachment of a message. */
 function pickAttachment(attachments, limits, suffixes) {
-  const list = attachments == null ? [] : Array.from(attachments);
+  const list = attachmentList(attachments);
   if (list.length === 0) return null;
 
   for (const attachment of list) {
@@ -326,7 +359,12 @@ function publicFailureReason(code, detail) {
   if (code === 'ERR_TOO_LARGE') return 'The input file is too large.';
   if (code === 'ERR_INVALID_UTF8') return 'The input file must be UTF-8 text.';
   if (code === 'ERR_EMPTY_SOURCE') return 'No source was provided.';
-  if (code === 'ERR_DOWNLOAD_TIMEOUT' || code === 'ERR_DOWNLOAD' || code === 'ERR_BAD_URL') return 'The attachment could not be downloaded.';
+  if (code === 'ERR_DOWNLOAD_TIMEOUT' || code === 'ERR_DOWNLOAD' || code === 'ERR_BAD_URL') {
+    const status = /HTTP (\d{3})/.exec(String(detail || ''));
+    return status
+      ? `The attachment could not be downloaded (HTTP ${status[1]}).`
+      : 'The attachment could not be downloaded.';
+  }
   if (code === 'ERR_RATE_LIMIT') return 'Please wait before sending another request.';
 
   const message = String(detail || '').toLowerCase();
@@ -386,26 +424,30 @@ class Cooldown {
  * Download
  * ------------------------------------------------------------------ */
 
+/** Identify the bot to the CDN, like Discord's own HTTP clients do. */
+const DOWNLOAD_USER_AGENT = 'DiscordBot (https://github.com/Studfuscator, 1.0)';
+
+/** Status codes that are worth one more try. */
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+
+/** `true` when a failed attempt may succeed on a second request. */
+function isRetryable(err) {
+  return Boolean(err && err.retryable === true);
+}
+
 /**
- * Download an attachment with a hard size cap and a timeout.
+ * One download attempt with a hard size cap and a timeout.
  *
  * Both are enforced twice: the declared `content-length` is checked before a
  * byte is read, and the streamed body is counted while it arrives, so a
  * missing or lying header cannot get past the limit.
  */
-async function downloadAttachment(url, options) {
+async function fetchAttachment(url, options) {
   const opts = options || {};
   const maxBytes = opts.maxBytes || LIMITS.MAX_FILE_BYTES;
   const timeoutMs = opts.timeoutMs || LIMITS.DOWNLOAD_TIMEOUT_MS;
-  const suffixes = opts.allowedHostSuffixes || ALLOWED_HOST_SUFFIXES;
-  const fetchImpl = opts.fetchImpl || globalThis.fetch;
-
-  if (!isAllowedUrl(url, suffixes)) {
-    throw coreError('ERR_BAD_URL', 'Refused to download a non-Discord URL.');
-  }
-  if (typeof fetchImpl !== 'function') {
-    throw coreError('ERR_NO_FETCH', 'No fetch implementation is available in this Node.js runtime.');
-  }
+  const fetchImpl = opts.fetchImpl;
+  const headers = opts.headers || {};
 
   const controller = new AbortController();
   let fatal = null;
@@ -416,12 +458,16 @@ async function downloadAttachment(url, options) {
   if (timer.unref) timer.unref();
 
   try {
-    const res = await fetchImpl(url, { signal: controller.signal, redirect: 'follow' });
+    const res = await fetchImpl(url, { signal: controller.signal, redirect: 'follow', headers });
     if (!res || typeof res.ok !== 'boolean') {
-      throw coreError('ERR_DOWNLOAD', 'The attachment download returned an unusable response.');
+      const err = coreError('ERR_DOWNLOAD', 'The attachment download returned an unusable response.');
+      err.retryable = true;
+      throw err;
     }
     if (!res.ok) {
-      throw coreError('ERR_DOWNLOAD', `The attachment could not be downloaded (HTTP ${res.status}).`);
+      const err = coreError('ERR_DOWNLOAD', `The attachment could not be downloaded (HTTP ${res.status}).`);
+      err.retryable = RETRYABLE_STATUS.has(Number(res.status));
+      throw err;
     }
 
     const declared = Number((res.headers && res.headers.get && res.headers.get('content-length')) || 0);
@@ -450,7 +496,9 @@ async function downloadAttachment(url, options) {
       }
       chunks.push(buf);
     } else {
-      throw coreError('ERR_DOWNLOAD', 'The attachment response had no body.');
+      const err = coreError('ERR_DOWNLOAD', 'The attachment response had no body.');
+      err.retryable = true;
+      throw err;
     }
 
     if (fatal) throw fatal;
@@ -462,10 +510,65 @@ async function downloadAttachment(url, options) {
     if (err && err.name === 'AbortError') {
       throw coreError('ERR_DOWNLOAD_TIMEOUT', `The download timed out after ${timeoutMs} ms.`);
     }
-    throw coreError('ERR_DOWNLOAD', `The attachment could not be downloaded (${redact(err && err.message)}).`);
+    const wrapped = coreError('ERR_DOWNLOAD', `The attachment could not be downloaded (${redact(err && err.message)}).`);
+    wrapped.retryable = true;
+    throw wrapped;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Download an attachment with a hard size cap and a timeout.
+ *
+ * `target` may be one URL or a list of candidates.  Discord's signed CDN links
+ * are refused in some situations (expired signature, proxy/CDN disagreement,
+ * a blocked network), so each candidate is tried in order, with one retry for
+ * transient failures, before the request is reported as failed.
+ *
+ * The request identifies itself with a DiscordBot user agent and, when a token
+ * is supplied, with `Authorization: Bot ...` - the same credentials the
+ * gateway connection uses, which Discord's CDN accepts when a plain anonymous
+ * fetch is rejected.
+ */
+async function downloadAttachment(target, options) {
+  const opts = options || {};
+  const maxBytes = opts.maxBytes || LIMITS.MAX_FILE_BYTES;
+  const timeoutMs = opts.timeoutMs || LIMITS.DOWNLOAD_TIMEOUT_MS;
+  const suffixes = opts.allowedHostSuffixes || ALLOWED_HOST_SUFFIXES;
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+
+  const urls = (Array.isArray(target) ? target : [target])
+    .map((value) => String(value == null ? '' : value))
+    .filter((value) => isAllowedUrl(value, suffixes));
+  if (urls.length === 0) {
+    throw coreError('ERR_BAD_URL', 'Refused to download a non-Discord URL.');
+  }
+  if (typeof fetchImpl !== 'function') {
+    throw coreError('ERR_NO_FETCH', 'No fetch implementation is available in this Node.js runtime.');
+  }
+
+  const headers = Object.assign(
+    { 'user-agent': opts.userAgent || DOWNLOAD_USER_AGENT },
+    opts.headers || {},
+  );
+  const token = opts.token ? String(opts.token) : '';
+  if (token) headers.authorization = `Bot ${token}`;
+
+  let lastError = null;
+  for (const url of urls) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        return await fetchAttachment(url, { fetchImpl, maxBytes, timeoutMs, headers });
+      } catch (err) {
+        lastError = err;
+        if (!isRetryable(err)) break;
+        // Small backoff before the retry; no timer state leaks between jobs.
+        await new Promise((resolve) => { setTimeout(resolve, 150); });
+      }
+    }
+  }
+  throw lastError;
 }
 
 /* ------------------------------------------------------------------ *
@@ -534,7 +637,8 @@ function createHandler(options) {
   const obfuscate = opts.obfuscate || ((source, o) => api.obfuscateInWorker(source, o));
   const uploadScrap = opts.uploadScrap || rubis.uploadScrap;
   const detect = opts.detect || ((source, o) => api.detectSource(source, o));
-  const download = opts.download || ((url, o) => downloadAttachment(url, o));
+  const downloadToken = opts.token || process.env.DISCORD_TOKEN || null;
+  const download = opts.download || ((url, o) => downloadAttachment(url, Object.assign({ token: downloadToken }, o)));
   const tmpRoot = opts.tmpRoot || os.tmpdir();
   const logger = opts.logger || (() => {});
   const cooldown = opts.cooldown || new Cooldown(limits.COOLDOWN_MS);
@@ -629,6 +733,7 @@ function createHandler(options) {
       const check = picked.valid;
       if (!check.ok) {
         report.reason = check.reason;
+        logger('warn', `rejected attachment: ${redact(check.reason)}`);
         report.embed = errorEmbed(publicFailureReason(null, check.reason));
         await send(adapters, report.embed);
         return report;
@@ -672,7 +777,7 @@ function createHandler(options) {
     const steps = [];
     try {
       if (fromFile) {
-        const bytes = await download(picked.valid.url, {
+        const bytes = await download(picked.valid.urls || picked.valid.url, {
           maxBytes: limits.MAX_FILE_BYTES,
           timeoutMs: limits.DOWNLOAD_TIMEOUT_MS,
           allowedHostSuffixes: opts.allowedHostSuffixes,
@@ -809,6 +914,8 @@ module.exports = {
   isSupportedFile,
   isAllowedUrl,
   pickAttachmentUrl,
+  pickAttachmentUrls,
+  attachmentList,
   pickAttachment,
   validateTextSource,
   validateAttachment,

@@ -81,10 +81,18 @@ function emitLua(spec, info) {
 
   L.push(`local function ${spec.GUARD}()`);
   L.push(`  if ${spec.SEAL}() ~= ${spec.EXPECTED} then ${spec.FAIL}() end`);
-  L.push(`  local c = 0`);
-  L.push(`  for k in ${spec.PAIRS}(${HD}) do c = c + 1 end`);
-  L.push(`  if c ~= ${spec.NOPS} then ${spec.FAIL}() end`);
-  if (spec.OPMAP) {
+  if (spec.MAKERS) {
+    // The interpreter is compiled to basic blocks, so the dispatch surface is
+    // the maker table: one maker per prototype, each of which must be a
+    // function.  This replaces the old per-opcode table walk.
+    L.push(`  local c = 0`);
+    L.push(`  for k in ${spec.PAIRS}(${spec.MAKERS}) do c = c + 1 end`);
+    L.push(`  if c ~= ${spec.NP} then ${spec.FAIL}() end`);
+    L.push(`  for i = 1, #${P} do if ${spec.TYPE}(${spec.MAKERS}[${P}[i]]) ~= 'function' then ${spec.FAIL}() end end`);
+  } else if (spec.OPMAP) {
+    L.push(`  local c = 0`);
+    L.push(`  for k in ${spec.PAIRS}(${HD}) do c = c + 1 end`);
+    L.push(`  if c ~= ${spec.NOPS} then ${spec.FAIL}() end`);
     L.push(`  for i = 1, #${spec.OPMAP} do if ${HD}[${spec.OPMAP}[i]] == nil or ${HD}[${spec.OPMAP}[i]] ~= ${spec.HDREF}[${spec.OPMAP}[i]] then ${spec.FAIL}() end end`);
   }
   L.push(`  if #${P} ~= ${spec.NP} then ${spec.FAIL}() end`);
@@ -101,18 +109,14 @@ function emitLua(spec, info) {
   L.push(`  return true`);
   L.push(`end`);
 
-  // audit cadence, called from the call path of the VM
+  // audit cadence, called only when the inlined counter crosses a threshold
   const tripsConst = info.trips.join(', ');
   L.push(`local ${spec.TRIPS} = { ${tripsConst} }`);
   L.push(`local function ${spec.AUDIT}()`);
-  L.push(`  ${spec.CALLS} = ${spec.CALLS} + 1`);
-  L.push(`  local t = ${spec.TRIPS}[${spec.TRIPIDX}]`);
-  L.push(`  if ${spec.CALLS} > t then`);
-  L.push(`    ${spec.CALLS} = 0`);
-  L.push(`    ${spec.TRIPIDX} = ${spec.TRIPIDX} + 1`);
-  L.push(`    if ${spec.TRIPIDX} > #${spec.TRIPS} then ${spec.TRIPIDX} = 1 end`);
-  L.push(`    if ${spec.SEAL}() ~= ${spec.EXPECTED} then ${spec.FAIL}() end`);
-  L.push(`  end`);
+  L.push(`  ${spec.CALLS} = 0`);
+  L.push(`  ${spec.TRIPIDX} = ${spec.TRIPIDX} + 1`);
+  L.push(`  if ${spec.TRIPIDX} > #${spec.TRIPS} then ${spec.TRIPIDX} = 1 end`);
+  L.push(`  if ${spec.SEAL}() ~= ${spec.EXPECTED} then ${spec.FAIL}() end`);
   L.push(`  return ${spec.CALLS}`);
   L.push(`end`);
 
