@@ -12,8 +12,6 @@
  *
  *   .l print("Hello World")   obfuscate code typed in the message
  *   .l                        obfuscate an attached .lua / .luau / .txt file
- *   .l help                   command list and Rubiš upload behavior
- *   .l help                   command list
  *
  * Every request runs the real engine - the same detector, transpiler, minifier,
  * bytecode compiler and protection passes as `node cli.js` - inside a worker
@@ -91,7 +89,7 @@ function toMessageOptions(payload) {
 
 /**
  * The two adapters `handleMessage()` talks to: a first reply (the "Processing"
- * embed) and edits of that reply (progress, then success plus the attachment).
+ * embed) and the final edit of that reply with the result attachment.
  */
 function createAdapters(message) {
   return {

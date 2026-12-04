@@ -110,7 +110,7 @@ function makeAdapters() {
   const sent = [];
   const adapters = {
     send: async (payload) => {
-      const entry = { payload, edited: [] };
+      const entry = { payload, firstPayload: payload, edited: [] };
       sent.push(entry);
       return entry;
     },
@@ -211,9 +211,9 @@ function checkHelpers() {
     ['.l print(1)', 'text', 'print(1)'],
     ['.l', 'empty', ''],
     ['.l   ', 'empty', ''],
-    ['.l help', 'help', ''],
-    ['.lhelp', 'help', ''],
-    ['.L HELP', 'help', ''],
+    ['.l help', 'none', ''],
+    ['.lhelp', 'none', ''],
+    ['.L HELP', 'none', ''],
     ['.l ```lua\nprint(1)\n```', 'text', '```lua\nprint(1)\n```'],
     ['.load(x)', 'none', ''],
     ['.lua file', 'none', ''],
@@ -226,9 +226,9 @@ function checkHelpers() {
     return parsed.kind !== kind || (body && parsed.body !== body);
   });
   report('command parsing', bad.length === 0, bad.map(([input]) => JSON.stringify(input)).join(', '));
-  report('help embed documents automatic private Rubiš uploads',
-    core.helpEmbed().description.includes('.l help')
-    && core.helpEmbed().description.includes('upload privately to Rubiš'));
+  report('retired help command is ignored',
+    core.parseCommand('.l help').kind === 'none'
+    && core.parseCommand('.L HELP').kind === 'none');
 
   report('code fence stripping',
     core.stripFence('```lua\nprint(1)\n```') === 'print(1)'
@@ -324,9 +324,6 @@ function checkHelpers() {
   const contained = core.assertInside('/tmp/studfuscator-job', '/tmp/studfuscator-job/obfuscated.lua');
   report('path containment', traversal && contained.endsWith('obfuscated.lua'));
 
-  const many = core.stepLines(Array.from({ length: 25 }, (unused, i) => `step ${i}`), 20);
-  report('step line rendering',
-    core.stepLines(['a', 'b']).join('|') === '[+] a|[+] b' && many.length === 21 && many[20].includes('and 5 more'));
 }
 
 /* ------------------------------------------------------------------ *
@@ -498,23 +495,21 @@ async function checkTextRequests(interpreter) {
     report('processing embed first, success embed last',
       io.sent.length === 1
       && (io.sent[0].edited.length >= 1)
-      && io.sent[0].payload.attachment
-      && io.sent[0].edited[0].embeds[0].description.includes('Status: Processing')
-      && io.sent[0].edited[0].embeds[0].description.includes('Please wait...'),
+      && io.sent[0].edited[0].attachment && io.sent[0].edited[0].attachment.name === 'obfuscated.lua'
+      && io.sent[0].firstPayload.embeds[0].description === 'Status: Processing\nFile: message.lua\n\nPlease wait...'
+      && io.sent[0].edited[0].embeds[0].description === 'Status: Success\nLanguage: Lua 5.1\nFile: obfuscated.lua\n\nRubiš:\nhttps://rubis.app/view/?scrap=test123&key=test-key',
       `${io.sent.length} reply, ${io.sent[0].edited.length} edit(s)`);
 
     report('success embed content',
       embed.title === 'Studfuscator'
-      && description.includes('Status: Successfully obfuscated')
+      && description.includes('Status: Success')
       && description.includes('Language: Lua 5.1')
-      && description.includes('Output: obfuscated.lua')
-      && description.includes('Protection: All enabled')
-      && description.includes('[+] Obfuscation completed!')
-      && description.includes('Your obfuscated file is attached.')
-      && description.includes('Rubiš upload: Successful')
+      && description.includes('File: obfuscated.lua')
+      && description.includes('Rubiš:')
       && description.includes('https://rubis.app/view/?scrap=test123&key=test-key')
-      && Array.isArray(embed.fields) && embed.fields.length >= 3,
-      (embed.fields || []).map((f) => `${f.name}=${f.value}`).join(' '));
+      && !/instructions|constants|vm shards|opcode|bytecode|compiler|encryption/i.test(description)
+      && !embed.fields,
+      description);
 
     report('all processing happened in the job directory', countDirEntries(tmpRoot) === 0 && report1.cleanedUp === true,
       `${countDirEntries(tmpRoot)} leftover entr(ies)`);
@@ -524,10 +519,16 @@ async function checkTextRequests(interpreter) {
     const localSuccess = await failedUpload.handler.handleMessage(message('.l print("still local")'), failedIO.adapters);
     report('Rubiš failure is shown while local output remains successful',
       localSuccess.ok && localSuccess.attachment && localSuccess.rubisError
-      && localSuccess.embed.description.includes('Rubiš upload: Failed; local obfuscation succeeded.')
+      && localSuccess.embed.description === 'Status: Failed\nReason: Rubiš could not accept the output size. The obfuscated file is attached.'
       && failedIO.last().payload.attachment.name === 'obfuscated.lua',
       localSuccess.rubisError || 'no upload failure reported');
     fs.rmSync(failedUpload.tmpRoot, { recursive: true, force: true });
+
+    const ignoredHelp = makeHandler();
+    const helpIO = makeAdapters();
+    const helpReport = await ignoredHelp.handler.handleMessage(message('.l help'), helpIO.adapters);
+    report('.l help sends no Discord response', helpReport.ignored && helpIO.sent.length === 0);
+    fs.rmSync(ignoredHelp.tmpRoot, { recursive: true, force: true });
 
     if (interpreter) {
       const outcome = runBoth(interpreter, source, report1.code, '.l <code>');
@@ -582,7 +583,7 @@ async function checkFileRequests(interpreter) {
       && downloadCalls === 1
       && (report1.steps || [])[0] === 'File received: 01_basics.lua'
       && report1.language === 'lua'
-      && report1.embed.description.includes('Output: obfuscated.lua'),
+      && report1.embed.description.includes('File: obfuscated.lua'),
       `ok=${report1.ok} lang=${report1.language} reason=${report1.reason || '-'}`);
 
     report('per-request temp directory is used while working',
@@ -641,7 +642,7 @@ async function checkRejections() {
   });
 
   const cases = [
-    ['no input', message('.l', []), /Nothing to obfuscate/, 'No input'],
+    ['no input', message('.l', []), /No source was provided/],
     ['bot message ignored', message('.l print(1)', [], { author: { id: 'other', bot: true } }), null],
     ['own message ignored', message('.l print(1)', [], { author: { id: 'self-bot', bot: false } }), null],
     ['non-command ignored', message('hello there', []), null],
@@ -673,7 +674,8 @@ async function checkRejections() {
       report(label,
         result.ok === false
         && pattern.test(reason)
-        && description.includes(`Status: ${status || 'Failed'}`)
+        && description.includes('Status: Failed')
+        && !/instructions|constants|vm shards|opcode|bytecode|compiler|encryption/i.test(description)
         && description.includes('Reason:')
         && io.sent.length === 1
         && io.sent[0].payload.embeds.length === 1
@@ -761,8 +763,7 @@ async function checkCooldown() {
       first.ok === true
       && second.ok === false
       && /Rate limited/.test(second.reason)
-      && second.embed.description.includes('Status: Rate limited')
-      && second.embed.description.includes('Please wait') === false,
+      && second.embed.description === 'Status: Failed\nReason: Please wait before sending another request.',
       `reason=${JSON.stringify(second.reason)}`);
 
     report('cooldown is per user and resettable',

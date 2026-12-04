@@ -10,7 +10,7 @@
  * messages into `handleMessage()`.
  *
  * Keeping the logic here means the whole request path - `.l print(1)`,
- * `.l` + attachment, `.l help`, every rejection - is testable without a
+ * `.l` + attachment, every rejection - is testable without a
  * Discord token or a network connection, and there is exactly one
  * implementation of it.
  *
@@ -37,8 +37,6 @@ const LIMITS = {
   COOLDOWN_MS: 10000,                   // per user request cooldown
   MAX_CONCURRENT_JOBS: 2,               // worker threads in flight
   MAX_QUEUED_JOBS: 16,                  // waiting jobs before "busy"
-  MAX_STEPS: 20,                        // step lines kept in an embed
-  PROGRESS_EDIT_MS: 1200,               // embed edit throttle
   MAX_TEMP_AGE_MS: 60 * 60 * 1000,      // stale temp dir sweep
 };
 
@@ -49,29 +47,8 @@ const SUPPORTED_EXTENSIONS = ['.lua', '.luau', '.txt'];
 const ALLOWED_HOST_SUFFIXES = ['.discordapp.com', '.discordapp.net'];
 
 const COLORS = { processing: 0x5865f2, success: 0x57f287, error: 0xed4245 };
-const SEPARATOR = '\u2501'.repeat(18);
 const OUTPUT_NAME = 'obfuscated.lua';
 const DIRECT_INPUT_NAME = 'message.lua';
-
-const HELP_TEXT = [
-  'Commands:',
-  '',
-  '.l <code>    Obfuscate direct Lua/Luau text',
-  '.l           Obfuscate an attached file',
-  '.l help      Show commands; successful builds upload privately to Rubiš',
-  '',
-  'Supported files:',
-  '.lua',
-  '.luau',
-  '.txt',
-  '',
-  'Output:',
-  'obfuscated.lua',
-  '',
-  'Supported languages:',
-  'Lua 5.1',
-  'Roblox Luau',
-].join('\n');
 
 /* ------------------------------------------------------------------ *
  * Small helpers
@@ -132,7 +109,7 @@ function redact(value) {
  *
  *   '.l print(1)'        -> {kind: 'text', body: 'print(1)'}
  *   '.l ```lua ... ```'  -> {kind: 'text', body: '```lua ... ```'}
- *   '.l help' / '.lhelp' -> {kind: 'help'}
+ *   '.l help'             -> {kind: 'none'} (ignored)
  *   '.l'                 -> {kind: 'empty'}
  *   '.load(x)'           -> {kind: 'none'}   (not a command)
  */
@@ -144,10 +121,10 @@ function parseCommand(content) {
   const rest = text.slice(PREFIX.length);
   const body = rest.trim();
 
-  // `.l help` and `.lhelp` both ask for help.  Any other command has to be
-  // separated by whitespace or a code fence, so `.load()` and friends are
-  // never mistaken for a Studfuscator request.
-  if (/^help\b/i.test(body)) return { kind: 'help', body: '' };
+  // Retire the former help command without treating its text as source.
+  if (/^help(?:\s|$)/i.test(body)) return { kind: 'none', body: '' };
+  // Any command has to be separated by whitespace or a code fence, so
+  // `.load()` and friends are never mistaken for a Studfuscator request.
   if (rest.length > 0 && !/^[\s`]/.test(rest)) return { kind: 'none', body: '' };
   if (body.length === 0) return { kind: 'empty', body: '' };
   return { kind: 'text', body };
@@ -300,97 +277,65 @@ function pickAttachment(attachments, limits, suffixes) {
  * Embeds
  * ------------------------------------------------------------------ */
 
-/** Raw Discord embed payload for `.l help`. */
-function helpEmbed() {
-  return {
-    title: 'Studfuscator Discord Bot',
-    color: COLORS.processing,
-    description: HELP_TEXT,
-  };
-}
-
-/** `['Minifying source']` -> `['[+] Minifying source']`, capped. */
-function stepLines(steps, max) {
-  const list = (steps || []).filter((line) => typeof line === 'string' && line.trim().length > 0);
-  const limit = max || LIMITS.MAX_STEPS;
-  const shown = list.slice(0, limit).map((line) => `[+] ${line}`);
-  if (list.length > limit) shown.push(`[+] \u2026 and ${list.length - limit} more`);
-  return shown;
-}
-
 /** Status embed shown while the engine is running. */
 function processingEmbed(info) {
   const data = info || {};
   const lines = [
-    SEPARATOR,
-    '',
     'Status: Processing',
-    `Language: ${data.language || 'detecting...'}`,
-    `Input: ${clamp(redact(data.input || 'direct message'), 80)}`,
+    `File: ${clamp(sanitizeFilename(data.input || DIRECT_INPUT_NAME), 80)}`,
     '',
+    'Please wait...',
   ];
-  const steps = stepLines(data.steps, data.maxSteps);
-  if (steps.length) lines.push(...steps, '');
-  lines.push('Please wait...');
   return {
     title: 'Studfuscator',
     color: COLORS.processing,
-    description: clamp(lines.join('\n'), 4000),
+    description: lines.join('\n'),
   };
 }
 
-/** Final embed: the build succeeded and the file is attached. */
+/** Final embed: obfuscation and the private Rubiš upload both succeeded. */
 function successEmbed(info) {
   const data = info || {};
-  const stats = data.stats || {};
   const lines = [
-    SEPARATOR,
-    '',
-    'Status: Successfully obfuscated',
+    'Status: Success',
     `Language: ${data.language || 'Lua 5.1'}`,
-    `Output: ${OUTPUT_NAME}`,
-    'Protection: All enabled',
+    `File: ${OUTPUT_NAME}`,
+    '',
+    'Rubiš:',
+    data.rubis && data.rubis.url ? data.rubis.url : '',
   ];
-  const steps = stepLines(data.steps, data.maxSteps);
-  if (steps.length) lines.push('', ...steps);
-  lines.push('', 'Your obfuscated file is attached.');
-  if (data.rubis && data.rubis.url) {
-    lines.push('', 'Rubiš upload: Successful', `Rubiš Link: ${data.rubis.url}`);
-  } else {
-    lines.push('', 'Rubiš upload: Failed; local obfuscation succeeded.', `Reason: ${clamp(redact(data.rubisError || 'Unknown upload error.'), 300)}`);
-  }
-
-  const fields = [];
-  if (stats.instructions) fields.push({ name: 'Instructions', value: String(stats.instructions), inline: true });
-  if (stats.constants) fields.push({ name: 'Constants', value: String(stats.constants), inline: true });
-  if (stats.chunks) fields.push({ name: 'VM shards', value: String(stats.chunks), inline: true });
-  if (data.bytes) fields.push({ name: 'Size', value: humanBytes(data.bytes), inline: true });
-
-  const embed = {
+  return {
     title: 'Studfuscator',
     color: COLORS.success,
-    description: clamp(lines.join('\n'), 4000),
+    description: lines.join('\n'),
   };
-  if (fields.length) embed.fields = fields;
-  return embed;
 }
 
-/** Failure embed.  `reason` is always shown to the user, so always redacted. */
-function errorEmbed(reason, info) {
-  const data = info || {};
-  const lines = [
-    SEPARATOR,
-    '',
-    `Status: ${data.status || 'Failed'}`,
-  ];
-  if (data.language) lines.push(`Language: ${data.language}`);
-  if (data.input) lines.push(`Input: ${clamp(redact(data.input), 80)}`);
-  lines.push('', 'Reason:', clamp(redact(reason || 'Unknown error.'), 1500), '', data.hint || 'Please check your source and try again.');
+/** Whitelisted, concise Discord error text; never pass engine messages through. */
+function errorEmbed(reason) {
   return {
     title: 'Studfuscator',
     color: COLORS.error,
-    description: clamp(lines.join('\n'), 4000),
+    description: `Status: Failed\nReason: ${clamp(reason || 'The request could not be completed.', 180)}`,
   };
+}
+
+function publicFailureReason(code, detail) {
+  if (code === 'ERR_RUBIS_TOO_LARGE') return 'Rubiš could not accept the output size. The obfuscated file is attached.';
+  if (typeof code === 'string' && code.startsWith('ERR_RUBIS_')) return 'Rubiš upload failed. The obfuscated file is attached.';
+  if (code === 'ERR_TOO_LARGE') return 'The input file is too large.';
+  if (code === 'ERR_INVALID_UTF8') return 'The input file must be UTF-8 text.';
+  if (code === 'ERR_EMPTY_SOURCE') return 'No source was provided.';
+  if (code === 'ERR_DOWNLOAD_TIMEOUT' || code === 'ERR_DOWNLOAD' || code === 'ERR_BAD_URL') return 'The attachment could not be downloaded.';
+  if (code === 'ERR_RATE_LIMIT') return 'Please wait before sending another request.';
+
+  const message = String(detail || '').toLowerCase();
+  if (message.includes('empty')) return 'No source was provided.';
+  if (message.includes('supported') || message.includes('extension')) return 'Use a .lua, .luau, or .txt file.';
+  if (message.includes('limit') || message.includes('too large')) return 'The input is too large.';
+  if (message.includes('discord cdn') || message.includes('attachment')) return 'The attachment could not be downloaded.';
+  if (message.includes('syntax') || message.includes('unexpected') || message.includes('expected')) return 'The Lua or Luau source is invalid.';
+  return 'The Lua or Luau source could not be processed.';
 }
 
 /** Wrap an embed (and optionally a file) as an adapter payload. */
@@ -672,18 +617,11 @@ function createHandler(options) {
     report.userId = author.id ? String(author.id) : null;
     report.kind = command.kind;
 
-    if (command.kind === 'help') {
-      report.ok = true;
-      report.embed = helpEmbed();
-      await send(adapters, report.embed);
-      return report;
-    }
-
     // ---- what are we obfuscating? -------------------------------------
     const picked = pickAttachment(message.attachments, limits, opts.allowedHostSuffixes);
     let source = null;
     let inputName = DIRECT_INPUT_NAME;
-    let inputLabel = 'direct message';
+    let inputLabel = DIRECT_INPUT_NAME;
     let fromFile = false;
 
     if (picked) {
@@ -691,7 +629,7 @@ function createHandler(options) {
       const check = picked.valid;
       if (!check.ok) {
         report.reason = check.reason;
-        report.embed = errorEmbed(check.reason, { input: picked.attachment && (picked.attachment.name || '') });
+        report.embed = errorEmbed(publicFailureReason(null, check.reason));
         await send(adapters, report.embed);
         return report;
       }
@@ -699,12 +637,9 @@ function createHandler(options) {
       inputLabel = check.name;
       report.input = check.name;
     } else if (command.kind === 'empty') {
-      const reason = 'Nothing to obfuscate. Send code after the prefix (`.l print("hi")`) or attach a `.lua`, `.luau` or `.txt` file and send `.l`.';
+      const reason = 'No source was provided.';
       report.reason = reason;
-      report.embed = errorEmbed(reason, {
-        status: 'No input',
-        hint: 'Send `.l help` for the full command list.',
-      });
+      report.embed = errorEmbed(publicFailureReason('ERR_EMPTY_SOURCE'));
       await send(adapters, report.embed);
       return report;
     } else {
@@ -712,7 +647,7 @@ function createHandler(options) {
       const check = validateTextSource(source, limits);
       if (!check.ok) {
         report.reason = check.reason;
-        report.embed = errorEmbed(check.reason);
+        report.embed = errorEmbed(publicFailureReason(null, check.reason));
         await send(adapters, report.embed);
         return report;
       }
@@ -724,7 +659,7 @@ function createHandler(options) {
       const seconds = Math.ceil(gate.retryAfterMs / 1000);
       const reason = `Rate limited: please wait ${seconds}s before the next obfuscation.`;
       report.reason = reason;
-      report.embed = errorEmbed(reason, { status: 'Rate limited', input: inputLabel });
+      report.embed = errorEmbed(publicFailureReason('ERR_RATE_LIMIT'));
       await send(adapters, report.embed);
       return report;
     }
@@ -770,26 +705,15 @@ function createHandler(options) {
       }
       report.language = language;
 
-      const label = language === 'luau' ? 'Luau' : (language === 'lua' ? 'Lua 5.1' : 'detecting...');
-      handle = await send(adapters, processingEmbed({ language: label, input: inputLabel, steps }));
+      handle = await send(adapters, processingEmbed({ input: inputLabel }));
 
       inFlight.set(report.userId || 'anonymous', (inFlight.get(report.userId || 'anonymous') || 0) + 1);
-      let lastEdit = 0;
       let result;
       try {
         result = await obfuscate(source, {
           name: inputName,
           timeoutMs: limits.JOB_TIMEOUT_MS,
-          onProgress: (line) => {
-            steps.push(line);
-            const now = Date.now();
-            if (handle && now - lastEdit >= limits.PROGRESS_EDIT_MS) {
-              lastEdit = now;
-              void edit(adapters, handle, processingEmbed({
-                language: label, input: inputLabel, steps, maxSteps: limits.MAX_STEPS,
-              }));
-            }
-          },
+          onProgress: (line) => { steps.push(line); },
         });
       } finally {
         const left = (inFlight.get(report.userId || 'anonymous') || 1) - 1;
@@ -813,6 +737,7 @@ function createHandler(options) {
 
       let rubisResult = null;
       let rubisError = null;
+      let rubisErrorCode = null;
       try {
         rubisResult = await uploadScrap({
           content: result.code,
@@ -821,19 +746,17 @@ function createHandler(options) {
         });
         report.rubis = rubisResult;
       } catch (err) {
-        rubisError = redact(err && err.message ? err.message : 'Rubiš upload failed.');
+        rubisErrorCode = err && err.code;
+        rubisError = err && err.message ? err.message : 'Rubiš upload failed.';
         report.rubisError = rubisError;
       }
 
-      const embed = successEmbed({
-        language: result.language === 'luau' ? 'Luau' : 'Lua 5.1',
-        stats: result.stats,
-        bytes: data.length,
-        steps,
-        rubis: rubisResult,
-        rubisError,
-        maxSteps: limits.MAX_STEPS,
-      });
+      const embed = rubisResult
+        ? successEmbed({
+          language: result.language === 'luau' ? 'Luau' : 'Lua 5.1',
+          rubis: rubisResult,
+        })
+        : errorEmbed(publicFailureReason(rubisErrorCode, rubisError));
       report.embed = embed;
       await edit(adapters, handle, embed, report.attachment);
 
@@ -841,9 +764,10 @@ function createHandler(options) {
       logger('info', `obfuscated ${inputLabel} (${humanBytes(data.length)}) for ${report.userId || 'anonymous'}`);
       return report;
     } catch (err) {
-      const reason = redact((err && err.message) ? err.message : String(err));
+      const detail = (err && err.message) ? err.message : String(err);
+      const reason = redact(detail);
       report.reason = reason;
-      report.embed = errorEmbed(reason, { input: inputLabel, language: report.language === 'luau' ? 'Luau' : (report.language === 'lua' ? 'Lua 5.1' : null) });
+      report.embed = errorEmbed(publicFailureReason(err && err.code, detail));
       logger('warn', `job failed for ${report.userId || 'anonymous'}: ${reason}`);
       if (handle) await edit(adapters, handle, report.embed);
       else await send(adapters, report.embed);
@@ -878,7 +802,6 @@ module.exports = {
   COLORS,
   OUTPUT_NAME,
   DIRECT_INPUT_NAME,
-  HELP_TEXT,
   parseCommand,
   stripFence,
   sanitizeFilename,
@@ -889,12 +812,10 @@ module.exports = {
   pickAttachment,
   validateTextSource,
   validateAttachment,
-  helpEmbed,
   processingEmbed,
   successEmbed,
   errorEmbed,
   payload,
-  stepLines,
   Cooldown,
   downloadAttachment,
   assertInside,

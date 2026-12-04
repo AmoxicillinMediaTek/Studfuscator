@@ -272,7 +272,6 @@ alias, so both entry points share one implementation.
 | --- | --- |
 | `.l print("hi")` | obfuscates the inline code |
 | `.l` plus an attached `.lua`, `.luau` or `.txt` | obfuscates the file |
-| `.l help` | posts the command summary and explains automatic private Rubiš uploads |
 | `.l` with a Markdown fenced block | the fence and its `lua`/`luau` info string are stripped |
 
 Lua 5.1 and Luau are both accepted. The language is detected from the source
