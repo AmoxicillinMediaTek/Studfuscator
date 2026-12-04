@@ -30,7 +30,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const { obfuscate, OUTPUT_NAME, WATERMARK } = require('../cli.js');
-const { detect } = require('../src/language-detector');
+const { detect, detectLanguage } = require('../src/language-detector');
 const { Transpiler } = require('../src/luau-transpiler');
 const { parse } = require('../src/parser');
 
@@ -39,14 +39,32 @@ const SAMPLE = path.join(ROOT, 'sample.luau');
 const SEEDS = [3, 11, 5150];
 const INTERPRETERS = ['lua5.1', 'lua5', 'lua', 'luajit'];
 
-/** Sources that must be recognised as plain Lua, whatever their extension. */
-const LUA_PROBES = [
-  ['plain', 'local t = { 1, 2 }\nfor i = 1, #t do t[i] = t[i] + 1 end\nprint(t[1])'],
-  ['library', "local s = ('hello'):sub(2, 3)\nprint(s, math.floor(2.5))"],
-  ['classic-for', 'local t = { a = 1 }\nfor k, v in pairs(t) do print(k, v) end\nfor _, v in ipairs { 3 } do print(v) end'],
+/** Sources that must be recognised as Universal (Lua/Luau). */
+const UNIVERSAL_PROBES = [
+  ['print', 'print("Hello World")'],
+  ['function', 'local function add(a, b)\n  return a + b\nend\nprint(add(10, 20))'],
+  ['tables', 'local t = { 1, 2, 3 }\nt[4] = 4\nprint(#t, t[2])'],
+  ['loops', 'local s = 0\nfor i = 1, 5 do s = s + i end\nlocal n = 0\nwhile n < 3 do n = n + 1 end\nprint(s, n)'],
+  ['closures', 'local function counter()\n  local n = 0\n  return function() n = n + 1 return n end\nend\nlocal c = counter()\nprint(c(), c())'],
+  ['generic-for', 'local t = { a = 1, b = 2 }\nfor k, v in pairs(t) do print(k, v) end'],
+  ['multiple-returns', 'local function f() return 1, 2 end\nprint(f())'],
   ['metatable', 'local mt = { __index = function() return 5 end }\nprint(setmetatable({}, mt).anything)'],
-  // A Roblox script written in plain Lua: the runtime names are not syntax.
-  ['roblox-lua', 'local Players = game:GetService("Players")\nworkspace.Part.Anchored = true\nprint(type(game))'],
+  ['library', "local s = ('hello'):sub(2, 3)\nprint(s, math.floor(2.5))"],
+  ['require', 'local m = require("module")\nprint(m)'],
+];
+
+/** Sources that are valid Lua 5.1 but depend on Lua-only runtime semantics. */
+const LUA_PROBES = [
+  ['io', 'local f = io.open("input.txt", "r")\nif f then f:close() end'],
+  ['setfenv', 'local env = { print = print }\nsetfenv(1, env)\nprint("lua only")'],
+  ['loadstring', 'local f = loadstring("return 1")\nprint(f())'],
+];
+
+/** Plain-grammar sources bound to the Roblox/Luau runtime, not Universal. */
+const ROBLOX_PROBES = [
+  ['roblox-game', 'local Players = game:GetService("Players")\nworkspace.Part.Anchored = true\nprint(type(game))'],
+  ['roblox-instance', "local part = Instance.new('Part')\npart.Name = 'block'\nprint(part.Name)"],
+  ['roblox-task', 'task.wait(0)\nprint(typeof(workspace))'],
 ];
 
 /** Sources that must be recognised as Luau, with the feature tag to look for. */
@@ -67,6 +85,7 @@ const LUAU_PROBES = [
   ['string-interpolation', 'local n = 2\nprint(`n={n}`)', 'string-interpolation'],
   ['if-expression', 'local c = true\nprint(if c then 1 else 2)', 'if-expression'],
   ['generalized-iteration', 'local t = { 1 }\nfor k, v in t do print(k, v) end', 'generalized-iteration'],
+  ['nested-generalized-iteration', 'local t = { 1 }\nif true then\n  for k, v in t do print(k, v) end\nend', 'generalized-iteration'],
 ];
 
 /** Syntax errors that must be reported with a helpful message and a line. */
@@ -154,21 +173,49 @@ function mismatch(actual, reference) {
 
 /* ------------------------------- detection ------------------------------- */
 
-function checkDetection() {
+async function checkDetection() {
   process.stdout.write('detection\n');
 
-  let luau = 0;
+  for (const [name, source] of UNIVERSAL_PROBES) {
+    let result;
+    try {
+      result = detect(source, { filename: `${name}.lua` });
+    } catch (err) {
+      fail(`detect universal ${name}`, err.message);
+      continue;
+    }
+    const ok = result.dialect === 'universal'
+      && result.language === 'Universal (Lua/Luau)'
+      && result.compatible.length === 2
+      && result.compatible.includes('Lua 5.1')
+      && result.compatible.includes('Luau');
+    report(`universal source: ${name}`, ok, `${result.language} [${result.compatible.join(', ')}]`);
+  }
+
   for (const [name, source] of LUA_PROBES) {
     let result;
     try {
       result = detect(source, { filename: `${name}.lua` });
     } catch (err) {
-      fail(`detect ${name}`, err.message);
+      fail(`detect lua ${name}`, err.message);
       continue;
     }
-    const ok = result.language === 'lua';
-    report(`lua source not treated as luau: ${name}`, ok, ok ? 'lua' : `detected ${result.language}`);
-    if (result.language !== 'lua') luau++;
+    const ok = result.dialect === 'lua' && result.language === 'Lua 5.1'
+      && result.compatible.length === 1 && result.compatible[0] === 'Lua 5.1';
+    report(`lua-only runtime: ${name}`, ok, `${result.language} [${result.compatible.join(', ')}]`);
+  }
+
+  for (const [name, source] of ROBLOX_PROBES) {
+    let result;
+    try {
+      result = detect(source, { filename: `${name}.lua` });
+    } catch (err) {
+      fail(`detect roblox ${name}`, err.message);
+      continue;
+    }
+    const ok = result.dialect === 'luau' && result.language === 'Luau'
+      && result.runtime.length > 0;
+    report(`roblox runtime is not universal: ${name}`, ok, `${result.language} runtime=[${result.runtime.join(', ')}]`);
   }
 
   for (const [name, source, tag] of LUAU_PROBES) {
@@ -180,7 +227,7 @@ function checkDetection() {
       continue;
     }
     const tags = result.features.map((f) => f.feature);
-    const ok = result.language === 'luau' && tags.indexOf(tag) !== -1;
+    const ok = result.dialect === 'luau' && result.language === 'Luau' && tags.indexOf(tag) !== -1;
     report(
       `luau feature detected: ${name}`,
       ok,
@@ -194,7 +241,7 @@ function checkDetection() {
   const asLua = detect(sampleSource, { filename: 'sample.lua' });
   report(
     'detection ignores the file extension',
-    asLuau.language === 'luau' && asLua.language === 'luau',
+    asLuau.dialect === 'luau' && asLua.dialect === 'luau',
     `${asLuau.language} / ${asLua.language}`,
   );
 
@@ -211,12 +258,25 @@ function checkDetection() {
   const runtimeMissing = runtimeWanted.filter((g) => asLuau.runtime.indexOf(g) === -1);
   report('sample.luau runtime globals reported', runtimeMissing.length === 0, runtimeMissing.length ? `missing ${runtimeMissing.join(', ')}` : `${asLuau.runtime.length} names`);
 
-  const robloxOnly = detect(LUA_PROBES[4][1], { filename: 'roblox.luau' });
-  report(
-    'roblox script without luau syntax stays lua',
-    robloxOnly.language === 'lua' && robloxOnly.runtime.length > 0,
-    `${robloxOnly.language} runtime=[${robloxOnly.runtime.join(', ')}]`,
-  );
+  // The public async entry point returns the same labels as the engine.
+  const asyncResult = await detectLanguage('print("async")');
+  report('detectLanguage exposes the universal label',
+    asyncResult.language === 'Universal (Lua/Luau)'
+      && asyncResult.dialect === 'universal'
+      && asyncResult.compatible.length === 2,
+    `${asyncResult.language} [${asyncResult.compatible.join(', ')}]`);
+
+  // Mixed Lua-only and Luau-only runtime requirements are ambiguous.
+  let ambiguous = null;
+  try {
+    detect('local f = io.open("x")\nprint(game)', { filename: 'mixed.lua' });
+  } catch (err) {
+    ambiguous = err;
+  }
+  report('mixed target runtimes produce a diagnostic',
+    !!ambiguous && ambiguous.code === 'ERR_AMBIGUOUS_LANGUAGE'
+    && /Ambiguous language/.test(ambiguous.message),
+    ambiguous ? ambiguous.message : 'no error');
 
   return sampleSource;
 }
@@ -247,9 +307,10 @@ function checkTranspile(interpreter, source) {
 
   const reDetect = detect(result.source, { filename: 'transpiled.lua' });
   report(
-    'transpiled output needs no luau features',
-    reDetect.language === 'lua' && reDetect.features.length === 0,
-    `${reDetect.language} [${reDetect.features.map((f) => f.feature).join(', ')}]`,
+    'transpiled output needs no luau syntax features',
+    reDetect.dialect === 'luau' && reDetect.features.length === 0
+      && reDetect.runtime.length > 0,
+    `${reDetect.language} [${reDetect.features.map((f) => f.feature).join(', ')}] runtime=[${reDetect.runtime.join(', ')}]`,
   );
 
   const lowered = Object.keys(result.counts);
@@ -302,7 +363,9 @@ function checkBuilds(interpreter, source, reference) {
     built++;
     outputs.push(build.lua);
 
-    report(`seed ${seed}: reported language`, build.stats.language === 'luau', build.stats.language);
+    report(`seed ${seed}: reported language`,
+      build.stats.language === 'Luau' && build.stats.dialect === 'luau',
+      `${build.stats.language} / ${build.stats.dialect}`);
     report(
       `seed ${seed}: lowered constructs recorded`,
       Boolean(build.stats.luau) && Object.keys(build.stats.luau.lowered).length > 0,
@@ -474,18 +537,31 @@ function checkCli(interpreter, reference) {
     fail('cli build', 'obfuscated.lua was not written');
   }
 
-  // The Lua path must stay free of the Luau stages.
+  // Universal source stays on the direct Lua path and is labelled as such.
   const log = [];
-  const luaSource = 'local total = 0\nfor i = 1, 3 do total = total + i end\nprint(total)\n';
-  const luaBuild = obfuscate(luaSource, { seed: 7, name: 'plain.lua', log: (line) => log.push(line) });
-  report('lua source reports lua 5.1', luaBuild.stats.language === 'lua' && log.includes('Detected: Lua 5.1'), luaBuild.stats.language);
-  report('lua source parses directly', log.includes('Parsing Lua source'), log.filter((l) => l.startsWith('Parsing')).join('; '));
-  report('lua source is never transpiled', !log.some((l) => l.indexOf('Transpiling') !== -1));
+  const universalSource = 'local total = 0\nfor i = 1, 3 do total = total + i end\nprint(total)\n';
+  const universalBuild = obfuscate(universalSource, { seed: 7, name: 'plain.lua', log: (line) => log.push(line) });
+  report('universal source reports the universal label',
+    universalBuild.stats.language === 'Universal (Lua/Luau)'
+    && universalBuild.stats.dialect === 'universal'
+    && log.includes('Detected: Universal (Lua/Luau)'),
+    universalBuild.stats.language);
+  report('universal source is processed directly', log.includes('Processing source'), log.filter((l) => l.startsWith('Processing') || l.startsWith('Parsing')).join('; '));
+  report('universal source is never transpiled', !log.some((l) => l.indexOf('Transpiling') !== -1));
+
+  // Lua-only runtime source keeps the Lua 5.1 label and direct parse path.
+  const luaLog = [];
+  const luaBuild = obfuscate('local f = io.open("x")\nprint(f)', { seed: 7, name: 'luaonly.lua', log: (line) => luaLog.push(line) });
+  report('lua-only source reports Lua 5.1',
+    luaBuild.stats.language === 'Lua 5.1' && luaBuild.stats.dialect === 'lua'
+    && luaLog.includes('Detected: Lua 5.1'),
+    luaBuild.stats.language);
+  report('lua-only source parses directly', luaLog.includes('Parsing Lua source'), luaLog.filter((l) => l.startsWith('Parsing')).join('; '));
 }
 
 /* ---------------------------------- main --------------------------------- */
 
-function main() {
+async function main() {
   const interpreter = findInterpreter();
   if (!interpreter) {
     process.stdout.write('luau: no Lua interpreter found, skipping\n');
@@ -500,7 +576,7 @@ function main() {
   }
 
   const before = hashFile(SAMPLE);
-  const source = checkDetection();
+  const source = await checkDetection();
   const reference = checkTranspile(interpreter, source || fs.readFileSync(SAMPLE, 'latin1'));
 
   if (reference) {
@@ -524,6 +600,6 @@ function main() {
   return 1;
 }
 
-if (require.main === module) process.exit(main());
+if (require.main === module) main().then((code) => process.exit(code));
 
 module.exports = { main };

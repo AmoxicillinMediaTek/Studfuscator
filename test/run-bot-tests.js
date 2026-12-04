@@ -41,7 +41,7 @@ const { spawnSync } = require('child_process');
 
 const core = require('../src/bot-core');
 const api = require('../src/api');
-const { WATERMARK } = require('../cli.js');
+const { WATERMARK, obfuscate } = require('../cli.js');
 const bot = require('../bot.js');
 const { detect } = require('../src/language-detector');
 const { Transpiler } = require('../src/luau-transpiler');
@@ -499,7 +499,7 @@ async function checkTextRequests(interpreter) {
     report('.l <code> succeeds',
       report1.ok === true
       && report1.kind === 'text'
-      && report1.language === 'lua'
+      && report1.language === 'Universal (Lua/Luau)'
       && report1.code.length > 0
       && report1.bytes > 0
       && report1.attachment && report1.attachment.name === 'obfuscated.lua'
@@ -520,7 +520,7 @@ async function checkTextRequests(interpreter) {
       steps[0] === 'Source received'
       && steps[steps.length - 1] === 'Applying integrity checks'
       && steps.includes('Detecting source language...')
-      && steps.includes('Detected: Lua 5.1')
+      && steps.includes('Detected: Universal (Lua/Luau)')
       && steps.includes('Compiling custom bytecode')
       && steps.indexOf('Minifying source') < steps.indexOf('Compiling custom bytecode')
       && steps.indexOf('Compiling custom bytecode') < steps.indexOf('Generating protected VM'),
@@ -531,13 +531,13 @@ async function checkTextRequests(interpreter) {
       && (io.sent[0].edited.length >= 1)
       && io.sent[0].edited[0].attachment && io.sent[0].edited[0].attachment.name === 'obfuscated.lua'
       && io.sent[0].firstPayload.embeds[0].description === 'Status: Processing\nFile: message.lua\n\nPlease wait...'
-      && io.sent[0].edited[0].embeds[0].description === 'Status: Success\nLanguage: Lua 5.1\nFile: obfuscated.lua\n\nRubiš:\nhttps://rubis.app/view/?scrap=test123&key=test-key',
+      && io.sent[0].edited[0].embeds[0].description === 'Status: Success\nLanguage: Universal (Lua/Luau)\nFile: obfuscated.lua\n\nRubiš:\nhttps://rubis.app/view/?scrap=test123&key=test-key',
       `${io.sent.length} reply, ${io.sent[0].edited.length} edit(s)`);
 
     report('success embed content',
       embed.title === 'Studfuscator'
       && description.includes('Status: Success')
-      && description.includes('Language: Lua 5.1')
+      && description.includes('Language: Universal (Lua/Luau)')
       && description.includes('File: obfuscated.lua')
       && description.includes('Rubiš:')
       && description.includes('https://rubis.app/view/?scrap=test123&key=test-key')
@@ -574,7 +574,7 @@ async function checkTextRequests(interpreter) {
     const io2 = makeAdapters();
     const report2 = await handler.handleMessage(message(`.l \`\`\`lua\n${luauSource}\n\`\`\``), io2.adapters);
     report('.l ```luau``` text is detected and transpiled',
-      report2.ok === true && report2.language === 'luau'
+      report2.ok === true && report2.language === 'Luau'
       && (report2.steps || []).some((line) => line.includes('Transpiling Luau to Lua 5.1'))
       && report2.embed.description.includes('Language: Luau'),
       `ok=${report2.ok} lang=${report2.language}`);
@@ -582,6 +582,26 @@ async function checkTextRequests(interpreter) {
     if (interpreter && report2.ok) {
       const outcome = runBoth(interpreter, luauSource, report2.code, '.l luau', luauReference(luauSource, 'message.luau'));
       report('transpiled Luau output runs and matches the reference', outcome.ok, outcome.reason);
+    }
+
+    // The CLI and the bot must print the exact same label for the same text.
+    const parityCases = [
+      ['Universal (Lua/Luau)', 'local function add(a, b) return a + b end\nprint(add(1, 2))'],
+      ['Lua 5.1', 'local f = io.open("x")\nprint(f)'],
+      ['Luau', 'local x: number = 1\nprint(x)'],
+      ['Luau', 'local Players = game:GetService("Players")\nprint(Players)'],
+    ];
+    for (const [label, paritySource] of parityCases) {
+      const cliLog = [];
+      const cliBuild = obfuscate(paritySource, { name: 'parity.lua', seed: 99, log: (line) => cliLog.push(line) });
+      const parityIO = makeAdapters();
+      const parityReport = await handler.handleMessage(message(`.l ${paritySource}`), parityIO.adapters);
+      report(`cli and bot agree on the language label: ${label}`,
+        parityReport.ok === true
+        && parityReport.language === label
+        && cliBuild.stats.language === label
+        && cliLog.includes(`Detected: ${label}`),
+        `bot=${parityReport.language} cli=${cliBuild.stats.language}`);
     }
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -617,7 +637,7 @@ async function checkFileRequests(interpreter) {
       report1.ok === true
       && downloadCalls === 1
       && (report1.steps || [])[0] === 'File received: 01_basics.lua'
-      && report1.language === 'lua'
+      && report1.language === 'Universal (Lua/Luau)'
       && report1.embed.description.includes('File: obfuscated.lua'),
       `ok=${report1.ok} lang=${report1.language} reason=${report1.reason || '-'}`);
 
@@ -643,7 +663,7 @@ async function checkFileRequests(interpreter) {
     const io2 = makeAdapters();
     const report2 = await handler.handleMessage(message('.l', [attachment('script.luau')]), io2.adapters);
     report('.l + .luau attachment is transpiled',
-      report2.ok === true && report2.language === 'luau'
+      report2.ok === true && report2.language === 'Luau'
       && (report2.steps || []).includes('Transpiling Luau to Lua 5.1'),
       `ok=${report2.ok} lang=${report2.language} reason=${report2.reason || '-'}`);
 
@@ -947,8 +967,10 @@ async function checkApi(interpreter) {
     api.MAX_SOURCE_BYTES === 5 * 1024 * 1024 && api.MAX_TEXT_BYTES === 100 * 1024
     && core.LIMITS.MAX_FILE_BYTES === api.MAX_SOURCE_BYTES);
 
-  report('dialect detection is exposed without building', api.detectSource('local x: number = 1').language === 'luau'
-    && api.detectSource('print(1)').language === 'lua');
+  report('dialect detection is exposed without building',
+    api.detectSource('local x: number = 1').language === 'Luau'
+    && api.detectSource('print(1)').language === 'Universal (Lua/Luau)'
+    && api.detectSource('local f = io.open("x")').language === 'Lua 5.1');
 
   const source = 'local t = { 1, 2, 3 }\nlocal sum = 0\nfor _, v in ipairs(t) do sum = sum + v end\nprint(sum)';
   const inline = await api.obfuscate(source, { name: 'api.lua', seed: 1234 });
@@ -956,7 +978,7 @@ async function checkApi(interpreter) {
   report('worker and in-process builds agree',
     inline.code.length > 0
     && inline.code === worker.code
-    && inline.language === 'lua'
+    && inline.language === 'Universal (Lua/Luau)'
     && Array.isArray(inline.steps) && inline.steps.length > 0
     && typeof inline.stats === 'object',
     `${inline.bytes} bytes, ${inline.steps.length} steps`);
@@ -998,7 +1020,7 @@ async function checkApi(interpreter) {
 
   const buffer = Buffer.from('print("buffer")', 'latin1');
   const fromBuffer = await api.obfuscate(buffer, { name: 'buffer.lua', seed: 5 });
-  report('buffer input works like the CLI file read', fromBuffer.code.length > 0 && fromBuffer.language === 'lua');
+  report('buffer input works like the CLI file read', fromBuffer.code.length > 0 && fromBuffer.language === 'Universal (Lua/Luau)');
 
   // `npm start` -> studfuscator.js -> cli.js must be one and the same CLI.
   // Both write `<root>/obfuscated.lua`, so keep whatever was there before.

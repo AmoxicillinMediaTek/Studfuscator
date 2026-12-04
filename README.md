@@ -14,9 +14,10 @@ generated virtual machine** that executes that bytecode. No original source
 text, no identifier names and no readable constants survive in the output.
 
 It accepts **Lua 5.1 and Luau** source and decides which one it is looking at
-from the source text alone (never from the file extension). Lua takes the
-direct route; Luau is translated to equivalent Lua 5.1 first, so both end up in
-the same bytecode compiler and the same generated VM.
+from the source text alone (never from the file extension). Code that is
+genuinely valid under both grammars is reported as **Universal (Lua/Luau)** and
+takes the direct Lua route. Luau is translated to equivalent Lua 5.1 first, so
+every dialect ends up in the same bytecode compiler and the same generated VM.
 
 This is a real compiler + VM, not a string wrapper:
 
@@ -34,9 +35,9 @@ This is a real compiler + VM, not a string wrapper:
 * Node.js 16 or newer. The CLI needs no dependencies; the Discord bot needs
   `discord.js` and `dotenv` (`npm install`).
 * Lua **5.1** to run the protected output (tested with PUC-Rio Lua 5.1.5).
-* Source in **Lua 5.1** or **Luau**; a Luau program is translated to Lua 5.1,
-  so it runs on the same 5.1 interpreter as long as it does not need Luau-only
-  runtime APIs.
+* Source in **Lua 5.1**, **Luau**, or **Universal (Lua/Luau)** code that is
+  valid in both. A Luau program is translated to Lua 5.1, so it runs on the
+  same 5.1 interpreter as long as it does not need Luau-only runtime APIs.
 
 ## Usage
 
@@ -72,8 +73,8 @@ local ... -- the protected program, all on this one line
 
 [+] Reading input.lua
 [+] Detecting source language...
-[+] Detected: Lua 5.1
-[+] Parsing Lua source
+[+] Detected: Universal (Lua/Luau)
+[+] Processing source
 [+] Minifying source
 [+] Compiling custom bytecode
 [+] Encrypting constants
@@ -86,6 +87,12 @@ local ... -- the protected program, all on this one line
 
 [SUCCESS] Output: /absolute/path/to/project/obfuscated.lua
 ```
+
+Universal code parses under both grammars, uses no Luau-only syntax and no
+runtime that exists on only one target, so it goes straight to the compiler.
+Source that depends on a Lua-only runtime (`io`, `package`, `setfenv`,
+`loadstring`, ...) is labelled **Lua 5.1** and also takes the direct path; its
+step reads `Parsing Lua source`.
 
 A Luau file logs the detection result and the translation steps, then
 continues with the same sequence:
@@ -141,23 +148,47 @@ constant layout, cipher stream and generated identifiers).
 ## Language detection and Luau
 
 The dialect is decided by the **source text**, never by the file name: a
-`.luau` file that only uses plain Lua stays on the direct path, and a `.lua`
-file containing Luau syntax is still translated. `src/language-detector.js` runs
-three passes, cheapest first:
+`.luau` file that only uses plain Lua is Universal, and a `.lua` file containing
+Luau syntax is still translated. `src/language-detector.js` is the single
+implementation used by the CLI, the Discord bot and the API. It reports one of
+three labels:
+
+| label | meaning |
+| --- | --- |
+| **Universal (Lua/Luau)** | parses under both the strict Lua 5.1 grammar and the Luau grammar, uses no Luau-only syntax/semantics, and needs no runtime that exists on only one target |
+| **Luau** | uses Luau syntax or language features, or depends on the Roblox/Luau runtime (`game`, `workspace`, `Instance`, `task`, `typeof`, ...) |
+| **Lua 5.1** | valid 5.1 that is not portable to the Luau target: Luau's grammar rejects it, or it depends on Lua-only runtime features (`io`, `package`, `setfenv`, `loadstring`, ...) |
+
+Detection is AST based and runs cheapest first:
 
 1. a token scan for syntax that only exists in Luau (`::`, `->`, `?`, `@`,
    `//`, `//=`, `+=`, `-=`, `*=`, `/=`, `%=`, `^=`, `..=`, string
    interpolation),
-2. a strict Lua 5.1 parse; if it succeeds and no `for x in expr` form uses a
-   bare expression as its iterator (Luau's generalized iteration), the file is
-   Lua 5.1,
-3. otherwise a full Luau parse.
+2. a strict Lua 5.1 parse,
+3. a full Luau parse and a comparison of both ASTs; success under both with no
+   Luau-only semantic (`for k, v in t do` generalized iteration) is Universal,
+4. runtime analysis for names the program reads without binding them. A
+   Roblox/Luau-only name selects Luau, a Lua-only name selects Lua 5.1.
 
-When both parses fail, the message comes from the pass that got furthest, so a
-Lua file still reports the error a Lua programmer expects. For a Luau file the
-detector also collects the feature tags it saw, the runtime globals the program
-reads without binding them (`game`, `workspace`, `Instance`, `task`, `typeof`,
-...), and how much type syntax it dropped.
+The shared async entry point used for standalone detection is:
+
+```js
+const { detectLanguage } = require('./src/language-detector');
+
+const { language, dialect, compatible } = await detectLanguage(source, {
+  filename: 'input.lua',
+});
+// language   -> 'Universal (Lua/Luau)' | 'Lua 5.1' | 'Luau'
+// dialect    -> 'universal' | 'lua' | 'luau'
+// compatible -> ['Lua 5.1', 'Luau'] | ['Lua 5.1'] | ['Luau']
+```
+
+If the source needs Lua-only and Luau/Roblox-only runtimes at the same time the
+detector raises `ERR_AMBIGUOUS_LANGUAGE` with both name lists instead of
+guessing. When both parses fail, the message comes from the pass that got
+furthest, so a Lua file still reports the error a Lua programmer expects. For a
+Luau file the detector also collects the feature tags it saw, the runtime
+globals, and how much type syntax it dropped.
 
 Luau then goes through `src/luau-parser.js` → `src/luau-transpiler.js` →
 `src/lua51-generator.js` and rejoins the identical pipeline:
@@ -184,8 +215,9 @@ something that will not load).
 them and Studfuscator does not invent replacements for them: they stay ordinary
 global reads, the detector lists them in a `[!]` note, and the protected
 program still needs whatever runtime the original needed (Roblox, or your own
-shim). A Roblox script that uses no Luau syntax is plain Lua and takes the
-direct path.
+shim). A Roblox script that uses no Luau syntax is still classified **Luau**, not
+Universal, because it needs the Roblox/Luau runtime; it takes the direct Lua
+path because no translation is required.
 
 ## Minification
 
@@ -233,8 +265,8 @@ const { lua, stats, minified } = obfuscate(source, { name: 'input.lua', seed: 12
 // lua      -> the watermark line plus the protected program on one line
 //             (write it as latin1)
 // minified -> { source, before, after, removed, fallback } for the input
-// stats    -> { language, original, source, minified, protos, constants,
-//               instructions, chunks, bytes, lines,
+// stats    -> { language, dialect, compatible, original, source, minified,
+//               protos, constants, instructions, chunks, bytes, lines,
 //               packed: { before, after, fallback },
 //               luau: { features, lowered, runtime } | null }
 
@@ -282,8 +314,10 @@ alias, so both entry points share one implementation.
 | `.l` plus an attached `.lua`, `.luau` or `.txt` | obfuscates the file |
 | `.l` with a Markdown fenced block | the fence and its `lua`/`luau` info string are stripped |
 
-Lua 5.1 and Luau are both accepted. The language is detected from the source
-text itself, exactly as in the CLI, and reported in the reply.
+Lua 5.1, Luau and Universal (Lua/Luau) code are all accepted. The language is
+detected from the source text itself by the same module as the CLI, and the
+reply shows the identical label (`Language: Universal (Lua/Luau)`,
+`Language: Luau` or `Language: Lua 5.1`).
 
 Every successful bot build also posts the generated `obfuscated.lua` to
 [Rubiš](https://rubis.app) as a private scrap and includes its actual
@@ -354,7 +388,7 @@ order, and CLI output mirrors the same steps:
 
 | step | module | what happens |
 | --- | --- | --- |
-| 1 | `src/language-detector.js` | decides Lua 5.1 or Luau from the source text, collects feature tags and runtime globals |
+| 1 | `src/language-detector.js` | decides Universal (Lua/Luau), Lua 5.1 or Luau from the source AST, feature tags and runtime globals |
 | 2 | `src/parser.js` | (Lua) lex + parse to an AST; 5.2/5.3 syntax is rejected with a targeted message |
 | 2′ | `src/luau-parser.js` | (Luau) the same parser with the Luau grammar layered on it; types are validated and dropped |
 | 3 | `src/luau-transpiler.js` + `src/lua51-generator.js` | (Luau) lower runtime constructs to Lua 5.1 and emit source, verified by re-parsing |
@@ -370,9 +404,10 @@ order, and CLI output mirrors the same steps:
 | 13 | `src/minifier.js` | folds the generated program onto one line, verified the same way |
 
 `obfuscate()` returns `{ lua, stats }` where `stats` reports the detected
-language, the input and minified sizes, prototypes, constants, instructions,
-chunks and output size, plus a `luau` record (features found, constructs
-lowered, runtime globals) for Luau input and `null` for Lua.
+`language` label, the internal `dialect` (`universal`, `lua` or `luau`), the
+`compatible` target list, the input and minified sizes, prototypes, constants,
+instructions, chunks and output size, plus a `luau` record (features found,
+constructs lowered, runtime globals) for Luau input and `null` otherwise.
 
 ## Bytecode and VM design
 
@@ -472,8 +507,9 @@ merely start with `STUD` are untouched.
 
 ## Language support
 
-Two input languages are accepted, chosen per file from the source itself:
-**Lua 5.1** (direct path) and **Luau** (translated to Lua 5.1 first, see
+Three detection results are possible, chosen per file from the source itself:
+**Universal (Lua/Luau)** (valid in both, direct path), **Lua 5.1** (direct
+path) and **Luau** (translated to Lua 5.1 first, see
 [Language detection and Luau](#language-detection-and-luau)). The full
 **Lua 5.1** grammar is supported: locals and blocks, all operators and
 precedence, `while`/`repeat`/numeric and generic `for`, `break`, functions,
@@ -582,18 +618,25 @@ The workflow then:
 **`test/run-luau-tests.js`** covers the Luau path end to end, and never trusts
 the file name:
 
-1. **Detection.** Five plain-Lua probes (including a Roblox script written in
-   Lua) must be classified as Lua 5.1; sixteen Luau probes must be classified as
-   Luau *and* report the feature they were written to exercise. The same text is
-   detected once as `x.lua` and once as `x.luau` and must come out the same, so
-   the extension cannot influence the result. `sample.luau` must report its
-   sixteen feature tags and its four runtime globals.
+1. **Detection.** Ten universal probes (print, functions, tables, loops,
+   closures, generic `for`, multiple returns, metatables, library calls and
+   `require`)
+   must report `Universal (Lua/Luau)` with both targets; three Lua-only
+   runtime probes must report `Lua 5.1`; three Roblox-runtime probes must
+   report `Luau`, not Universal; and seventeen Luau probes must be classified as
+   Luau *and* report the feature they were written to exercise. Mixed
+   Lua-only/Luau-only runtime requirements must raise
+   `ERR_AMBIGUOUS_LANGUAGE`. The same text is detected once as `x.lua` and once
+   as `x.luau` and must come out the same, so the extension cannot influence the
+   result. `sample.luau` must report its sixteen feature tags and its four
+   runtime globals.
 2. **Transpilation.** The sample is parsed, lowered and re-parsed with the
    strict Lua 5.1 parser, must contain no `::`, `->`, backtick or `//`
-   leftovers, and the transpiled text must itself be detected as plain Lua with
-   no feature tags. It then has to run on a stock interpreter and report
+   leftovers, and the transpiled text must itself be detected with no Luau
+   syntax features (it remains Luau because of its Roblox runtime names). It
+   then has to run on a stock interpreter and report
    `failures: 0` for its own 100+ checks, twice, with identical output.
-3. **Builds.** Three seeds, each required to report `luau`, to record lowered
+3. **Builds.** Three seeds, each required to report `Luau`, to record lowered
    constructs, to be the watermark line plus one code line, to load with
    `loadfile`, to differ from the other builds, and to reproduce the transpiled reference stdout, stderr and
    exit status byte for byte.
@@ -609,8 +652,11 @@ the file name:
    features, parsing, transpilation and the lowered constructs in that order
    before the unchanged protection steps, warn about the runtime APIs, print the
    absolute `[SUCCESS] Output:` path, and the file it wrote must behave like the
-   reference. A plain Lua source is checked to report `Detected: Lua 5.1`, to
-   parse directly and never to be transpiled.
+   reference. Universal source is checked to report
+   `Detected: Universal (Lua/Luau)` and `Processing source`; Lua-only source is
+   checked to report `Detected: Lua 5.1` and `Parsing Lua source`; neither is
+   ever transpiled. The bot suite additionally builds the same four sources
+   through the CLI and the bot and requires identical labels.
 
 Result on Lua 5.1.5:
 

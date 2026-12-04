@@ -366,6 +366,9 @@ function publicFailureReason(code, detail) {
       : 'The attachment could not be downloaded.';
   }
   if (code === 'ERR_RATE_LIMIT') return 'Please wait before sending another request.';
+  if (code === 'ERR_AMBIGUOUS_LANGUAGE') {
+    return 'The source mixes Lua 5.1-only and Luau/Roblox-only runtime features, so its language is ambiguous.';
+  }
 
   const message = String(detail || '').toLowerCase();
   if (message.includes('empty')) return 'No source was provided.';
@@ -804,7 +807,7 @@ function createHandler(options) {
 
       let language = null;
       try {
-        language = detect(source, { name: inputName }).language;
+        language = detect(source, { filename: inputName }).language;
       } catch (err) {
         language = null; // the engine will report the syntax error precisely
       }
@@ -846,7 +849,7 @@ function createHandler(options) {
       try {
         rubisResult = await uploadScrap({
           content: result.code,
-          title: `Studfuscator ${result.language === 'luau' ? 'Luau' : 'Lua 5.1'} obfuscated.lua`,
+          title: `Studfuscator ${result.language} obfuscated.lua`,
           visibility: 'private',
         });
         report.rubis = rubisResult;
@@ -858,7 +861,7 @@ function createHandler(options) {
 
       const embed = rubisResult
         ? successEmbed({
-          language: result.language === 'luau' ? 'Luau' : 'Lua 5.1',
+          language: result.language,
           rubis: rubisResult,
         })
         : errorEmbed(publicFailureReason(rubisErrorCode, rubisError));

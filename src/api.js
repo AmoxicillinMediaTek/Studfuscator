@@ -59,7 +59,8 @@ function normalizeSource(source) {
  * Detect the dialect without running the pipeline.  Cheap and synchronous:
  * the detector only lexes the source (three passes, cheapest first).
  *
- * @returns {{language: string, features: Array, runtime: string[]}}
+ * @returns {{language: string, dialect: string, compatible: string[],
+ *            features: Array, runtime: string[]}}
  */
 function detectSource(source, options) {
   const text = normalizeSource(source);

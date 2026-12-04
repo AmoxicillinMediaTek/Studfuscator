@@ -112,15 +112,16 @@ function obfuscate(source, options) {
   const rng = new Rng(seed);
 
   // The dialect comes from the source text, not from the file extension: a
-  // `.luau` file that only uses plain Lua stays on the direct path.
+  // `.luau` file that only uses plain Lua is Universal, and a `.lua` file
+  // containing Luau syntax is Luau.
   log('Detecting source language...');
   const detection = detect(source, { filename: name });
-  const language = detection.language;
-  log(language === 'luau' ? 'Detected: Luau' : 'Detected: Lua 5.1');
+  const dialect = detection.dialect;
+  log(`Detected: ${detection.language}`);
 
   let luaSource = source;
   let transpile = null;
-  if (language === 'luau') {
+  if (dialect === 'luau') {
     if (detection.runtime.length) {
       warn(`Runtime APIs referenced: ${detection.runtime.join(', ')}`);
     }
@@ -138,7 +139,7 @@ function obfuscate(source, options) {
     if (detection.runtime.length) {
       warn(`Runtime APIs referenced: ${detection.runtime.join(', ')}`);
     }
-    log('Parsing Lua source');
+    log(dialect === 'universal' ? 'Processing source' : 'Parsing Lua source');
     parse(source, { filename: name });
   }
 
@@ -180,7 +181,9 @@ function obfuscate(source, options) {
   return {
     lua: packed.lua,
     stats: {
-      language,
+      language: detection.language,
+      dialect,
+      compatible: detection.compatible,
       original: Buffer.byteLength(source, 'latin1'),
       source: minified.before,
       minified: minified.after,
@@ -191,7 +194,7 @@ function obfuscate(source, options) {
       bytes: Buffer.byteLength(packed.lua, 'latin1'),
       lines: packed.lines,
       packed: { before: packed.before, after: packed.after, fallback: packed.fallback },
-      luau: language === 'luau'
+      luau: dialect === 'luau'
         ? { features: detection.features, lowered: transpile.counts, runtime: detection.runtime }
         : null,
     },
