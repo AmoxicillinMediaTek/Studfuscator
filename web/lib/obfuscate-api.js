@@ -7,9 +7,9 @@
  * validation, limits and public error text stay identical.
  */
 
-const { MAX_SOURCE_BYTES } = require('../../src/api');
-
-const MAX_BODY_BYTES = Math.min(MAX_SOURCE_BYTES, 1024 * 1024);
+// Keep the web request limit independent of which engine copy the function
+// loads. The engine's own limit is 5 MB; this is the smaller HTTP limit.
+const MAX_BODY_BYTES = 1024 * 1024;
 
 function limitText() {
   return `${(MAX_BODY_BYTES / (1024 * 1024)).toFixed(1)} MB`;

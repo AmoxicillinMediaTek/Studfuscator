@@ -3,10 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "description": "Local web interface for Studfuscator",
-  "main": "server.js",
   "scripts": {
-    "start": "node server.js",
-    "build": "node scripts/copy-codemirror.js"
+    "start": "node dev-server.js",
+    "build": "node scripts/copy-codemirror.js && node scripts/copy-engine.js"
   },
   "dependencies": {
     "codemirror": "^5.65.21"

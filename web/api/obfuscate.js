@@ -7,7 +7,7 @@
  * process. No worker threads, no temporary files and no Discord bot.
  */
 
-const { obfuscate } = require('../../src/api');
+const { obfuscate } = require('../lib/engine');
 const { obfuscateRequest, MAX_BODY_BYTES } = require('../lib/obfuscate-api');
 
 const RATE_WINDOW_MS = 60000;

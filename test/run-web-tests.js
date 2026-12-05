@@ -16,7 +16,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
-const { createServer } = require('../web/server');
+const { createServer } = require('../web/dev-server');
 
 const ROOT = path.join(__dirname, '..');
 const failures = [];

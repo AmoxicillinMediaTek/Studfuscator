@@ -28,15 +28,17 @@ Deploy the repository root:
 2. Leave the root directory as the repository root.
 3. No environment variables are needed.
 
-The root `vercel.json` installs `web/`, runs the CodeMirror copy step, serves
-`web/public` and routes `/api/obfuscate` to `api/obfuscate.js`.
+The root `vercel.json` installs `web/`, runs the build, serves `web/public`
+and routes `/api/obfuscate` to `api/obfuscate.js`.
 
 Or set the Vercel root directory to `web`. In that case Vercel uses
-`web/vercel.json` and `web/api/obfuscate.js`, and the build copies CodeMirror
-into `public/vendor/` before the static upload.
+`web/vercel.json` and `web/api/obfuscate.js`. The build copies CodeMirror into
+`public/vendor/` and the engine into `web/engine/`, so the function is
+self-contained inside the project root.
 
-The function uses the same `src/api.js` engine as the CLI. It does not use
-worker threads, so it runs inside the normal Node function runtime. Large
+The function uses the same `src/api.js` engine as the CLI, copied at build time
+when the web directory is the project root. It does not use worker threads, so
+it runs inside the normal Node function runtime. Large
 inputs are still limited by the Vercel function duration for your plan; the
 default free-plan timeout may be shorter than the local 60 second job limit.
 

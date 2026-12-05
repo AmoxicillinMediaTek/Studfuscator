@@ -717,7 +717,7 @@ package.json                 npm test / npm run build / npm run bot
 sample.lua                   self-checking acceptance program (25 feature areas)
 sample.luau                  the same idea for Luau (14 areas, 100+ checks)
 obfuscated.lua               the only file the CLI writes (project root)
-web/server.js                local HTTP server over src/api.js
+web/dev-server.js            local HTTP server over src/api.js
 web/public/                  page, styles and client script (CodeMirror editor)
 web/README.md                web setup, endpoint and limits
 src/language-detector.js     Universal/Lua 5.1/Luau detection from the source AST

@@ -17,7 +17,7 @@
     "test:bot": "node test/run-bot-tests.js",
     "test:rubis": "node test/rubis-client.test.js",
     "build": "node cli.js",
-    "web": "node web/server.js",
+    "web": "node web/dev-server.js",
     "test:web": "node test/run-web-tests.js"
   },
   "engines": {
