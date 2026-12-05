@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Studfuscator</title>
+  <link rel="stylesheet" href="/vendor/codemirror/lib/codemirror.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="page">
+    <header class="masthead">
+      <h1>Studfuscator</h1>
+      <p>Lua &amp; Luau Obfuscator</p>
+    </header>
+
+    <section class="workspace" aria-label="Obfuscator">
+      <div class="panel">
+        <div class="panel-label">
+          <span>Source</span>
+        </div>
+        <div class="editor-shell">
+          <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="Paste Lua or Luau code here."></textarea>
+        </div>
+      </div>
+
+      <div class="run-row">
+        <p id="error" class="error" role="alert" hidden></p>
+        <button id="obfuscate" class="button primary" type="button">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="obfuscate-label">Obfuscate</span>
+        </button>
+      </div>
+
+      <div class="panel output-panel">
+        <div class="panel-label">
+          <span>Output</span>
+          <span id="language" class="language" hidden></span>
+        </div>
+        <div class="editor-shell">
+          <textarea id="output" spellcheck="false" readonly placeholder="Protected source will appear here."></textarea>
+        </div>
+        <div class="output-actions">
+          <button id="copy" class="button secondary" type="button" disabled>Copy</button>
+          <button id="download" class="button secondary" type="button" disabled>Download .lua</button>
+          <span id="copy-status" class="copy-status" aria-live="polite"></span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/vendor/codemirror/lib/codemirror.js" defer></script>
+  <script src="/vendor/codemirror/mode/lua/lua.js" defer></script>
+  <script src="/vendor/codemirror/addon/display/placeholder.js" defer></script>
+  <script src="/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,60 @@
+# Studfuscator web
+
+A local page for pasting Lua or Luau and getting the protected source back.
+It calls the same engine as the CLI and the Discord bot, so every protection
+pass runs and no dialect is treated differently.
+
+## Run it
+
+```sh
+cd web
+npm install
+npm start
+```
+
+Then open http://localhost:3000.
+
+`PORT` and `HOST` are optional. The defaults are port 3000 on 127.0.0.1.
+The server never starts the Discord bot and does not read the bot token.
+
+## API
+
+`POST /api/obfuscate` with `Content-Type: application/json`.
+
+```json
+{ "code": "print('Hello World')" }
+```
+
+Success:
+
+```json
+{
+  "success": true,
+  "language": "Universal (Lua/Luau)",
+  "output": "-- [{studfuscator | .gg/KKDyJPCvXz}]\n..."
+}
+```
+
+Failure:
+
+```json
+{ "success": false, "error": "The Lua or Luau source could not be parsed." }
+```
+
+The `language` field is one of `Universal (Lua/Luau)`, `Lua 5.1` or `Luau`.
+Errors never include stack traces, file paths or environment values.
+
+## Limits
+
+- Request body: 1 MB.
+- Per-request job timeout: 60 seconds.
+- Rate limit: 60 requests per minute per client address.
+- Two builds run at once; up to eight wait in the queue.
+
+## Notes
+
+The server keeps submitted code in memory for the duration of the request and
+writes nothing to disk. It does not execute the submitted Lua or Luau. Static
+files come from `public/`. CodeMirror 5 comes from `node_modules/codemirror`
+and is served under `/vendor/codemirror/`; there is no bundler step. If
+CodeMirror is missing the page falls back to plain textareas.

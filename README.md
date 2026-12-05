@@ -145,6 +145,23 @@ derives a fresh seed from the clock, so **two runs of the same input produce
 different files** (different opcodes, slots, masks, shard keys, block order,
 constant layout, cipher stream and generated identifiers).
 
+## Web
+
+A local page for the same pipeline lives in `web/`. Paste Lua or Luau, press
+Obfuscate, and copy or download the protected `obfuscated.lua`.
+
+```sh
+cd web
+npm install
+npm start
+# http://localhost:3000
+```
+
+The root script `npm run web` starts it too. The server exposes
+`POST /api/obfuscate`, keeps submitted code in memory, does not execute it and
+does not touch the Discord bot. Implementation notes and the endpoint contract
+are in `web/README.md`.
+
 ## Language detection and Luau
 
 The dialect is decided by the **source text**, never by the file name: a
@@ -698,7 +715,10 @@ package.json                 npm test / npm run build / npm run bot
 sample.lua                   self-checking acceptance program (25 feature areas)
 sample.luau                  the same idea for Luau (14 areas, 100+ checks)
 obfuscated.lua               the only file the CLI writes (project root)
-src/language-detector.js     Lua 5.1 vs Luau detection from the source text
+web/server.js                local HTTP server over src/api.js
+web/public/                  page, styles and client script (CodeMirror editor)
+web/README.md                web setup, endpoint and limits
+src/language-detector.js     Universal/Lua 5.1/Luau detection from the source AST
 src/parser.js                lexer and recursive-descent parser for Lua 5.1
 src/luau-parser.js           Luau grammar (types, casts, if-expressions, ...)
 src/luau-transpiler.js       Luau AST -> Lua 5.1 AST lowerings
@@ -728,6 +748,7 @@ test/anti-tamper.test.js      Node HMAC vectors and tamper checks
 test/run-lua-hmac.js          generated Lua HMAC vectors and VM-table tamper checks
 test/run-bot-tests.js        bot workflow: parsing, downloads, embeds, isolation
 test/rubis-client.test.js   Rubiš schema, privacy, timeout and failure handling
+test/run-web-tests.js       web server static files, endpoint and errors
 test/cases/*.lua             31 reference programs
 LICENSE                      MIT licence text
 ```

@@ -1,0 +1,17 @@
+{
+  "name": "studfuscator-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local web interface for Studfuscator",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "codemirror": "^5.65.21"
+  },
+  "engines": {
+    "node": ">=16"
+  },
+  "license": "MIT"
+}
