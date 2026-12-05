@@ -5,7 +5,8 @@
   "description": "Local web interface for Studfuscator",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "build": "node scripts/copy-codemirror.js"
   },
   "dependencies": {
     "codemirror": "^5.65.21"

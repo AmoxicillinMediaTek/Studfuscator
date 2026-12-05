@@ -12,12 +12,15 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
-const { Obfuscator, MAX_SOURCE_BYTES } = require('../src/api');
+const { Obfuscator } = require('../src/api');
+const {
+  MAX_BODY_BYTES,
+  obfuscateRequest,
+} = require('./lib/obfuscate-api');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const VENDOR_DIR = path.join(__dirname, 'node_modules', 'codemirror');
 
-const MAX_BODY_BYTES = Math.min(MAX_SOURCE_BYTES, 1024 * 1024);
 const JOB_TIMEOUT_MS = 60000;
 const RATE_WINDOW_MS = 60000;
 const RATE_MAX_REQUESTS = 60;
@@ -173,48 +176,6 @@ function readBody(req) {
   });
 }
 
-/** Map engine/API errors to a safe public status and message. */
-function publicFailure(err) {
-  const code = err && err.code;
-
-  if (code === 'ERR_EMPTY_SOURCE') {
-    return { status: 400, message: 'Enter some Lua or Luau code.' };
-  }
-  if (code === 'ERR_SOURCE_TOO_LARGE') {
-    return {
-      status: 413,
-      message: `The source is too large. The limit is ${(MAX_BODY_BYTES / (1024 * 1024)).toFixed(1)} MB.`,
-    };
-  }
-  if (code === 'ERR_AMBIGUOUS_LANGUAGE') {
-    return {
-      status: 400,
-      message: 'The source mixes Lua 5.1-only and Luau/Roblox-only runtime features, so its language is ambiguous.',
-    };
-  }
-  if (code === 'ERR_TIMEOUT') {
-    return { status: 504, message: 'Obfuscation timed out. Try a smaller file.' };
-  }
-  if (code === 'ERR_QUEUE_FULL' || code === 'ERR_RATE_LIMIT') {
-    return { status: 503, message: 'The server is busy. Try again in a moment.' };
-  }
-  if (code === 'ERR_SHUTDOWN') {
-    return { status: 503, message: 'The server is shutting down.' };
-  }
-
-  const detail = String((err && err.message) || '');
-  if (/syntax|unexpected|expected|unsupported|not supported|attribute|goto|escape|dialect|Lua 5\.[23]/i.test(detail)) {
-    return { status: 400, message: 'The Lua or Luau source could not be parsed.' };
-  }
-  if (/too large|limit/i.test(detail)) {
-    return {
-      status: 413,
-      message: `The source is too large. The limit is ${(MAX_BODY_BYTES / (1024 * 1024)).toFixed(1)} MB.`,
-    };
-  }
-  return { status: 500, message: 'Obfuscation failed. Please try again.' };
-}
-
 async function handleObfuscate(req, res, pool) {
   if (req.method !== 'POST') {
     sendJson(res, 405, { success: false, error: 'Method not allowed.' }, { Allow: 'POST' });
@@ -261,38 +222,12 @@ async function handleObfuscate(req, res, pool) {
     return;
   }
 
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    sendJson(res, 400, { success: false, error: 'Send a JSON object with a "code" field.' });
-    return;
+  const outcome = await obfuscateRequest(payload, (code) => pool.run(code, { name: 'input.lua' }));
+  if (outcome.status >= 500) {
+    // Keep server logs free of source text and server paths.
+    process.stderr.write(`studfuscator web: ${outcome.code || 'ERR_ENGINE'}\n`);
   }
-  if (typeof payload.code !== 'string') {
-    sendJson(res, 400, { success: false, error: 'The "code" field must be a string.' });
-    return;
-  }
-  if (!payload.code.trim()) {
-    sendJson(res, 400, { success: false, error: 'Enter some Lua or Luau code.' });
-    return;
-  }
-  if (Buffer.byteLength(payload.code, 'utf8') > MAX_BODY_BYTES) {
-    sendJson(res, 413, { success: false, error: 'The source is too large.' });
-    return;
-  }
-
-  try {
-    const result = await pool.run(payload.code, { name: 'input.lua' });
-    sendJson(res, 200, {
-      success: true,
-      language: result.language,
-      output: result.code,
-    });
-  } catch (err) {
-    const failure = publicFailure(err);
-    if (failure.status >= 500) {
-      // Keep server logs free of source text and server paths.
-      process.stderr.write(`studfuscator web: ${err && err.code ? err.code : 'ERR_ENGINE'}\n`);
-    }
-    sendJson(res, failure.status, { success: false, error: failure.message });
-  }
+  sendJson(res, outcome.status, outcome.body);
 }
 
 async function handleRequest(req, res, pool) {

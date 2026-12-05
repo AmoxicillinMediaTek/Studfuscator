@@ -1,6 +1,6 @@
 # Studfuscator web
 
-A local page for pasting Lua or Luau and getting the protected source back.
+A small page for pasting Lua or Luau and getting the protected source back.
 It calls the same engine as the CLI and the Discord bot, so every protection
 pass runs and no dialect is treated differently.
 
@@ -16,6 +16,29 @@ Then open http://localhost:3000.
 
 `PORT` and `HOST` are optional. The defaults are port 3000 on 127.0.0.1.
 The server never starts the Discord bot and does not read the bot token.
+
+## Vercel
+
+The project works as a static site plus one Node function. There are two
+supported deployments.
+
+Deploy the repository root:
+
+1. Import the repository in Vercel.
+2. Leave the root directory as the repository root.
+3. No environment variables are needed.
+
+The root `vercel.json` installs `web/`, runs the CodeMirror copy step, serves
+`web/public` and routes `/api/obfuscate` to `api/obfuscate.js`.
+
+Or set the Vercel root directory to `web`. In that case Vercel uses
+`web/vercel.json` and `web/api/obfuscate.js`, and the build copies CodeMirror
+into `public/vendor/` before the static upload.
+
+The function uses the same `src/api.js` engine as the CLI. It does not use
+worker threads, so it runs inside the normal Node function runtime. Large
+inputs are still limited by the Vercel function duration for your plan; the
+default free-plan timeout may be shorter than the local 60 second job limit.
 
 ## API
 

@@ -159,8 +159,10 @@ npm start
 
 The root script `npm run web` starts it too. The server exposes
 `POST /api/obfuscate`, keeps submitted code in memory, does not execute it and
-does not touch the Discord bot. Implementation notes and the endpoint contract
-are in `web/README.md`.
+does not touch the Discord bot. The included `vercel.json` and
+`web/api/obfuscate.js` deploy the same page and endpoint to Vercel; see
+`web/README.md` for both root-directory layouts. Implementation notes and the
+endpoint contract are there too.
 
 ## Language detection and Luau
 
