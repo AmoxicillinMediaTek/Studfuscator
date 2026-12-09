@@ -18,7 +18,9 @@
  *      (Lua/Luau).
  *   4. Runtime analysis: Roblox/Luau-only names select Luau, Lua-only names
  *      select Lua 5.1. If both are present the detector reports an ambiguous
- *      language instead of guessing.
+ *      language instead of guessing, except for the few legacy Lua names that
+ *      Roblox also provides (`loadstring`, `getfenv`, `setfenv`, `newproxy`):
+ *      those never conflict with Roblox runtime names.
  *
  * If both parsers reject the file, the error from whichever got further into
  * the source is reported, so the message points at the real problem.
@@ -78,6 +80,24 @@ const LUA_ONLY_GLOBALS = new Set([
   'newproxy',
   'arg',
   'load',
+]);
+
+/**
+ * Lua globals that Roblox Luau also provides. A script that calls one of these
+ * next to `game`, `Instance` or another Roblox name is an ordinary Roblox
+ * script, not a mix of two incompatible targets. `loadstring` is the common
+ * case: Roblox exposes it (when LoadStringEnabled is on), so a server script
+ * that also uses Roblox APIs must not be rejected as ambiguous.
+ *
+ * Keep this list narrow. `io`, `package`, `module`, `loadfile`, `dofile`,
+ * `arg` and `load` are genuinely absent from Roblox/Luau, so pairing one of
+ * them with a Roblox name really is ambiguous.
+ */
+const ROBLOX_SHARED_LUA_GLOBALS = new Set([
+  'loadstring',
+  'getfenv',
+  'setfenv',
+  'newproxy',
 ]);
 
 /**
@@ -378,8 +398,11 @@ function detect(source, options) {
       if (luauResult) {
         const luaOnly = runtimeNames(luaAst, LUA_ONLY_GLOBALS);
         const luauOnly = runtimeNames(luauResult.ast, LUAU_RUNTIME_GLOBALS);
-        if (luaOnly.length && luauOnly.length) {
-          throw ambiguousError(file, luaOnly, luauOnly);
+        // Legacy Lua names that Roblox also offers do not contradict Roblox
+        // runtime names; only the truly Lua-5.1-only ones do.
+        const conflicting = luaOnly.filter((name) => !ROBLOX_SHARED_LUA_GLOBALS.has(name));
+        if (conflicting.length && luauOnly.length) {
+          throw ambiguousError(file, conflicting, luauOnly);
         }
         if (luauOnly.length) {
           // Plain grammar, but it depends on the Roblox/Luau runtime.
@@ -457,6 +480,7 @@ module.exports = {
   LABELS,
   COMPATIBLE,
   LUA_ONLY_GLOBALS,
+  ROBLOX_SHARED_LUA_GLOBALS,
   LUAU_RUNTIME_GLOBALS,
   LUAU_TOKENS,
 };

@@ -278,6 +278,26 @@ async function checkDetection() {
     && /Ambiguous language/.test(ambiguous.message),
     ambiguous ? ambiguous.message : 'no error');
 
+  // `loadstring` is also provided by Roblox, so it must not turn a normal
+  // Roblox script into an ambiguity between two targets.
+  const robloxLoadstring = [
+    'local f = loadstring("return 1")',
+    'local part = Instance.new("Part")',
+    'part.Color = Color3.new(1, 0, 0)',
+    'print(f(), game, typeof(part), Enum, task)',
+  ].join('\n');
+  let withLoadstring = null;
+  let loadstringError = null;
+  try {
+    withLoadstring = detect(robloxLoadstring, { filename: 'crys.txt' });
+  } catch (err) {
+    loadstringError = err;
+  }
+  report('loadstring next to Roblox runtime stays Luau',
+    !!withLoadstring && withLoadstring.dialect === 'luau'
+    && withLoadstring.language === 'Luau',
+    withLoadstring ? `${withLoadstring.language} runtime=[${withLoadstring.runtime.join(', ')}]` : loadstringError.message);
+
   return sampleSource;
 }
 

@@ -189,6 +189,12 @@ Detection is AST based and runs cheapest first:
 4. runtime analysis for names the program reads without binding them. A
    Roblox/Luau-only name selects Luau, a Lua-only name selects Lua 5.1.
 
+`loadstring`, `getfenv`, `setfenv` and `newproxy` exist in Roblox too, so a
+script that calls them alongside Roblox names (`game`, `Instance`, `task`, ...)
+is classified as Luau instead of being rejected as ambiguous. Names that Roblox
+genuinely does not provide (`io`, `package`, `module`, `loadfile`, `dofile`)
+still conflict.
+
 The shared async entry point used for standalone detection is:
 
 ```js
